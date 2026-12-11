@@ -10,6 +10,10 @@ stdout_bytes         = 67_108_864      # 64 MiB per test
 stdout_line_bytes    = 1_048_576       # 1 MiB per JSON line
 stderr_bytes         = 1_048_576       # 1 MiB per test; the rest is dropped
 pids                 = 512             # --pids-limit
+# A run stops after this many tests in a row end with the adapter killed
+# (crash, timeout, oom, output-limit, protocol-error) rather than restarting
+# it for every remaining test; the rest are scored as no answers.
+max_consecutive_failures = 50
 
 # Local runs use at most this many worker threads (DESIGN.md 5.4).
 max_workers          = 4

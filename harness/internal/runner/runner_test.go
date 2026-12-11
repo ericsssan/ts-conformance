@@ -3,6 +3,7 @@ package runner
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -60,6 +61,8 @@ func fake(mode string) {
 			os.Stdout.WriteString(`{"test":"` + req.Test + `","status":"ok","results":[],"extra":1}` + "\n")
 		case "badstatus":
 			reply(Reply{Test: req.Test, Status: "fine"})
+		case "parse":
+			reply(Reply{Test: req.Test, Status: "parse-error"})
 		case "crashstatus":
 			reply(Reply{Test: req.Test, Status: "crash"})
 		case "hang":
@@ -74,6 +77,12 @@ func fake(mode string) {
 			os.Stdout.WriteString(strings.Repeat("x", 4096) + "\n")
 		case "exit":
 			os.Exit(1)
+		case "extra":
+			reply(Reply{Test: req.Test, Status: "ok", Results: res})
+			os.Stdout.WriteString("stray\n")
+		case "home":
+			h := os.Getenv("HOME")
+			reply(Reply{Test: req.Test, Status: "ok", Results: []score.Result{{ID: req.Queries[0].ID, Type: &h}}})
 		case "echoopts":
 			b, _ := json.Marshal(req.Options)
 			t := string(b)
@@ -90,7 +99,7 @@ func newRunner(t *testing.T, mode string) *Runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := New([]string{exe}, t.TempDir(), append(Env(), "RUNNER_FAKE="+mode), lim)
+	r, err := New([]string{exe}, nil, append(Env(os.Getenv("PATH")), "RUNNER_FAKE="+mode), lim)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,12 +192,12 @@ func TestGroupRSS(t *testing.T) {
 func TestOptionsAsJSON(t *testing.T) {
 	r := newRunner(t, "echoopts")
 	v := `es5; rm -rf / $(x) "q"`
-	o, err := r.Run(req("compiler/a", map[string]string{"target": v}))
+	o, err := r.Run(req("compiler/a", map[string]string{"jsxfactory": v}))
 	if err != nil || o.Status != "ok" {
 		t.Fatalf("%+v %v", o, err)
 	}
 	var got map[string]string
-	if err := json.Unmarshal([]byte(*o.Answers["q1"].Type), &got); err != nil || got["target"] != v {
+	if err := json.Unmarshal([]byte(*o.Answers["q1"].Type), &got); err != nil || got["jsxfactory"] != v {
 		t.Errorf("option value changed on the way: %q", *o.Answers["q1"].Type)
 	}
 }
@@ -201,6 +210,10 @@ func TestValidateRequest(t *testing.T) {
 		"dotdot":         func(r *Request) { r.Files[0].Name = "/a/../../etc" },
 		"backslash":      func(r *Request) { r.Queries[0].File = "/a\\b" },
 		"symlink":        func(r *Request) { r.Symlinks = map[string]string{"/a": "/../b"} },
+		"bool value":     func(r *Request) { r.Options = map[string]string{"strict": "yes"} },
+		"enum value":     func(r *Request) { r.Options = map[string]string{"target": "es5; x"} },
+		"number value":   func(r *Request) { r.Options = map[string]string{"maxnodemodulejsdepth": "-1"} },
+		"list value":     func(r *Request) { r.Options = map[string]string{"lib": "es5, $(x)"} },
 	} {
 		q := req("compiler/a", nil)
 		mut(q)
@@ -208,7 +221,8 @@ func TestValidateRequest(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	if err := ValidateRequest(req("compiler/a", map[string]string{"target": "es5"})); err != nil {
+	if err := ValidateRequest(req("compiler/a", map[string]string{"target": "ES5", "strict": "True", "lib": "es5, dom.iterable",
+		"maxnodemodulejsdepth": "1", "unknownoption": "any text"})); err != nil {
 		t.Error(err)
 	}
 }
@@ -246,5 +260,65 @@ func TestCapBuffer(t *testing.T) {
 	c.Write([]byte("xy"))
 	if string(c.bytes()) != "xy" {
 		t.Errorf("after reset %q", c.bytes())
+	}
+}
+
+func TestLeftoverOutput(t *testing.T) {
+	r := newRunner(t, "extra")
+	o, err := r.Run(req("compiler/a", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stray line arrives with the reply or just after it: either the
+	// reply is a protocol error, or the next test starts a fresh adapter.
+	if o.Status == "ok" {
+		time.Sleep(200 * time.Millisecond)
+		o, err = r.Run(req("compiler/b", map[string]string{"mode": "ok"}))
+		if err != nil || o.Status != "ok" {
+			t.Fatalf("%+v %v", o, err)
+		}
+		if r.LeftoverRestarts == 0 {
+			t.Error("stray line was not drained")
+		}
+	} else if o.Status != "protocol-error" {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestTempHome(t *testing.T) {
+	r := newRunner(t, "home")
+	o, err := r.Run(req("compiler/a", nil))
+	if err != nil || o.Status != "ok" {
+		t.Fatalf("%+v %v", o, err)
+	}
+	h := *o.Answers["q1"].Type
+	if h == os.Getenv("HOME") || !strings.Contains(h, "ts-conformance-home-") {
+		t.Fatalf("HOME %q", h)
+	}
+	r.Close()
+	if _, err := os.Stat(h); err == nil {
+		t.Error("temporary HOME not removed")
+	}
+}
+
+func TestConsecutiveFailures(t *testing.T) {
+	r := newRunner(t, "exit")
+	r.lim.MaxConsecutiveFailures = 3
+	for i := 1; i <= 3; i++ {
+		o, err := r.Run(req("compiler/a", nil))
+		if o == nil || o.Status != "crash" {
+			t.Fatalf("%d: %+v", i, o)
+		}
+		if (err != nil) != (i == 3) || err != nil && !errors.Is(err, ErrTooManyFailures) {
+			t.Fatalf("%d: err %v", i, err)
+		}
+	}
+	// A good test resets the count.
+	r2 := newRunner(t, "ok")
+	r2.lim.MaxConsecutiveFailures = 2
+	for _, mode := range []string{"exit", "ok", "exit", "parse"} {
+		if _, err := r2.Run(req("compiler/a", map[string]string{"mode": mode})); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
 	}
 }

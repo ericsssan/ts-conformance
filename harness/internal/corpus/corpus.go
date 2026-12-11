@@ -363,6 +363,18 @@ func checkGitConfig(dir string) error {
 	return nil
 }
 
+// gitBytes runs git and returns its stdout, refusing more than max bytes.
+func gitBytes(dir string, max int, args ...string) ([]byte, error) {
+	out, err := gitIn(dir, args...)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > max {
+		return nil, fmt.Errorf("git %s: output over %d bytes", strings.Join(args, " "), max)
+	}
+	return []byte(out), nil
+}
+
 func git(dir string, args ...string) (string, error) {
 	return gitIn(dir, args...)
 }
@@ -421,7 +433,7 @@ const (
 )
 
 // LicenseFiles returns TypeScript's LICENSE.txt and ThirdPartyNoticeText.txt
-// from the pinned checkout, which the archives redistribute. In the
+// from the blobs of the pinned commit (not the working tree), which the archives redistribute. In the
 // submodule layout the test cases come from another tree; its two files
 // must be the same blobs, so one copy covers both.
 func (c *Corpus) LicenseFiles() (map[string][]byte, error) {
@@ -440,15 +452,9 @@ func (c *Corpus) LicenseFiles() (map[string][]byte, error) {
 				return nil, fmt.Errorf("%s differs between %s and the test-case tree %s", n, c.Lock.Commit, c.Lock.SubmoduleCommit)
 			}
 		}
-		p := filepath.Join(c.MainDir, n)
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return nil, err
-		}
-		if !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
-			return nil, fmt.Errorf("%s: not a regular file of at most 1 MiB", p)
-		}
-		b, err := os.ReadFile(p)
+		// Read the blob of the pinned tree, not the working-tree file, so
+		// an edited checkout cannot change what the archives carry.
+		b, err := gitBytes(c.MainDir, 1<<20, "cat-file", "blob", c.Lock.Commit+":"+n)
 		if err != nil {
 			return nil, err
 		}

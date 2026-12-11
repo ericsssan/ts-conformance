@@ -26,6 +26,9 @@ type Limits struct {
 	StdoutLineBytes int64
 	StderrBytes     int64
 	Pids            int64
+	// MaxConsecutiveFailures stops a run after this many tests in a row
+	// end with the adapter killed (issue #13).
+	MaxConsecutiveFailures int64
 }
 
 type Config struct {
@@ -47,14 +50,15 @@ type intKey struct {
 }
 
 var intKeys = map[string]intKey{
-	"timeout_seconds":   {func(c *Config) *int64 { return &c.Limits.TimeoutSeconds }, 1, 600},
-	"memory_bytes":      {func(c *Config) *int64 { return &c.Limits.MemoryBytes }, 64 * mib, 64 * gib},
-	"disk_bytes":        {func(c *Config) *int64 { return &c.Limits.DiskBytes }, 1 * mib, 64 * gib},
-	"stdout_bytes":      {func(c *Config) *int64 { return &c.Limits.StdoutBytes }, 1 * kib, 4 * gib},
-	"stdout_line_bytes": {func(c *Config) *int64 { return &c.Limits.StdoutLineBytes }, 1 * kib, 1 * gib},
-	"stderr_bytes":      {func(c *Config) *int64 { return &c.Limits.StderrBytes }, 0, 1 * gib},
-	"pids":              {func(c *Config) *int64 { return &c.Limits.Pids }, 1, 1 << 16},
-	"max_workers":       {func(c *Config) *int64 { return &c.MaxWorkers }, 1, 4},
+	"timeout_seconds":          {func(c *Config) *int64 { return &c.Limits.TimeoutSeconds }, 1, 600},
+	"memory_bytes":             {func(c *Config) *int64 { return &c.Limits.MemoryBytes }, 64 * mib, 64 * gib},
+	"disk_bytes":               {func(c *Config) *int64 { return &c.Limits.DiskBytes }, 1 * mib, 64 * gib},
+	"stdout_bytes":             {func(c *Config) *int64 { return &c.Limits.StdoutBytes }, 1 * kib, 4 * gib},
+	"stdout_line_bytes":        {func(c *Config) *int64 { return &c.Limits.StdoutLineBytes }, 1 * kib, 1 * gib},
+	"stderr_bytes":             {func(c *Config) *int64 { return &c.Limits.StderrBytes }, 0, 1 * gib},
+	"pids":                     {func(c *Config) *int64 { return &c.Limits.Pids }, 1, 1 << 16},
+	"max_consecutive_failures": {func(c *Config) *int64 { return &c.Limits.MaxConsecutiveFailures }, 1, 1 << 20},
+	"max_workers":              {func(c *Config) *int64 { return &c.MaxWorkers }, 1, 4},
 }
 
 var strKeys = map[string]struct {

@@ -1,0 +1,12 @@
+# ez-checker adapter (DESIGN.md 3.1). The adapter is main.go in this
+# directory; it drives the ez-checker CLI (`ez-checker types --json`).
+name        = "ez-checker"
+repository  = "https://github.com/ericsssan/ez-checker"
+kind        = "protocol"
+# {build} holds bin/ez-checker-adapter (go build ./adapters/ez-checker) and
+# bin/ez-checker (zig build cli -Doptimize=ReleaseFast in ez-checker).
+run         = ["{build}/bin/ez-checker-adapter", "--ez-checker", "{build}/bin/ez-checker"]
+# Both binaries are static; the image only supplies a root file system.
+image       = "docker.io/library/alpine:latest"
+lib         = "own"
+maintainers = ["@ericsssan"]

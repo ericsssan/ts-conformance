@@ -1,0 +1,15 @@
+# tsrs adapter (DESIGN.md 3.1, CHECKERS.md). tsrs's own test runner writes
+# `.types` baselines in the upstream format; the harness parses them with the
+# reference parser and matches entries to the reference by file, line, text
+# and span. No adapter code: the run command is tsrs-test itself.
+name        = "tsrs"
+repository  = "https://github.com/oxc-project/tsrs"
+kind        = "baselines"
+# Not yet checked against a tsrs release (tsrs is not installed on the
+# machine this was written on): the flags below follow CHECKERS.md
+# (`tsrs-test run --baselines types`) and must be confirmed with the tsrs
+# maintainers. {tests} is the tests root (tests/cases/...), {out} the
+# directory to write <suite>/<variant>.types into.
+run         = ["{build}/bin/tsrs-test", "run", "--baselines", "types", "--tests", "{tests}", "--out", "{out}"]
+lib         = "own"
+maintainers = []

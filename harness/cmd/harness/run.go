@@ -1,0 +1,546 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
+	"github.com/ericsssan/ts-conformance/harness/internal/config"
+	"github.com/ericsssan/ts-conformance/harness/internal/corpus"
+	"github.com/ericsssan/ts-conformance/harness/internal/lock"
+	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
+	"github.com/ericsssan/ts-conformance/harness/internal/reference"
+	"github.com/ericsssan/ts-conformance/harness/internal/runner"
+	"github.com/ericsssan/ts-conformance/harness/internal/safetext"
+	"github.com/ericsssan/ts-conformance/harness/internal/score"
+)
+
+// RunSummary is <out>/summary.json: one checker scored against the pin.
+type RunSummary struct {
+	Checker    string `json:"checker"`
+	Repository string `json:"repository"`
+	Kind       string `json:"kind"`
+	// Sandbox is "docker", "podman" or "local". Local results apply the
+	// timeout and output caps only and are for debugging, not publication.
+	Sandbox           string         `json:"sandbox"`
+	DebugOnly         bool           `json:"debug_only"`
+	Tag               string         `json:"typescript_tag"`
+	Commit            string         `json:"typescript_commit"`
+	ParserVersion     string         `json:"parser_version"`
+	Summary           score.Summary  `json:"summary"`
+	Tests             int            `json:"tests"`
+	Statuses          map[string]int `json:"statuses"`
+	PlaceholderAnswer int            `json:"placeholder_answers"`
+	Restarts          int            `json:"restarts"`
+	Aborted           string         `json:"aborted,omitempty"`
+	Partial           bool           `json:"partial,omitempty"`
+	Seconds           int64          `json:"seconds"`
+}
+
+// answerer answers the queries of one test variant.
+type answerer interface {
+	answer(suite string, in *reference.TestInput, qs []reference.Query) (*runner.Outcome, error)
+	close()
+}
+
+// protocolAnswerer drives a protocol adapter through the runner.
+type protocolAnswerer struct{ r *runner.Runner }
+
+func (p *protocolAnswerer) close() { p.r.Close() }
+
+func (p *protocolAnswerer) answer(_ string, in *reference.TestInput, qs []reference.Query) (*runner.Outcome, error) {
+	req := &runner.Request{Test: in.Test, Options: in.Options, Symlinks: in.Symlinks, Files: []runner.File{}, Queries: []runner.Query{}}
+	for _, f := range in.Files {
+		req.Files = append(req.Files, runner.File{Name: f.Name, Text: f.Text})
+	}
+	for _, q := range qs {
+		if q.Start == nil || q.End == nil || has(q.Flags, reference.FlagUnanchored) {
+			continue // never sent; scored as declined
+		}
+		req.Queries = append(req.Queries, runner.Query{ID: q.ID, File: q.File, Start: *q.Start, End: *q.End, Line: q.Line, Text: q.Text})
+	}
+	return p.r.Run(req)
+}
+
+func has(flags []string, f string) bool {
+	for _, x := range flags {
+		if x == f {
+			return true
+		}
+	}
+	return false
+}
+
+// runSink receives the reference one variant at a time (types, then tests,
+// then queries), asks the answerer and scores the answers. The self-check
+// scorer sees the same stream.
+type runSink struct {
+	self    *selfScorer
+	ans     answerer
+	ad      *adapter.Adapter
+	sc      *score.Scorer
+	sum     *RunSummary
+	pending []reference.Record
+	input   *reference.TestInput
+	logged  int
+	abort   error
+}
+
+const maxLoggedTests = 50
+
+func (s *runSink) Put(name string, data []byte) error {
+	if err := s.self.Put(name, data); err != nil {
+		return err
+	}
+	switch {
+	case strings.HasPrefix(name, "types/"):
+		s.flush(score.StatusCrash, "no test case")
+		recs, err := readJSONL[reference.Record](data)
+		if err != nil {
+			return fmt.Errorf("%s: %v", name, err)
+		}
+		s.pending = recs
+	case strings.HasPrefix(name, "tests/"):
+		var in reference.TestInput
+		if err := json.Unmarshal(data, &in); err != nil {
+			return fmt.Errorf("%s: %v", name, err)
+		}
+		s.input = &in
+	case strings.HasPrefix(name, "queries/"):
+		qs, err := readJSONL[reference.Query](data)
+		if err != nil {
+			return fmt.Errorf("%s: %v", name, err)
+		}
+		return s.run(qs)
+	}
+	return nil
+}
+
+func readJSONL[T any](data []byte) ([]T, error) {
+	var out []T
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	for dec.More() {
+		var v T
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// flush scores pending records that got no answers (a baseline without a
+// test case), counting the test under status.
+func (s *runSink) flush(status, detail string) {
+	if s.pending == nil {
+		return
+	}
+	s.sum.Tests++
+	s.sum.Statuses[status]++
+	for i := range s.pending {
+		s.sc.Add(&s.pending[i], nil)
+	}
+	s.pending, s.input = nil, nil
+}
+
+func (s *runSink) run(qs []reference.Query) error {
+	in, recs := s.input, s.pending
+	s.pending, s.input = nil, nil
+	if in == nil {
+		return errors.New("queries without a test input")
+	}
+	suite, _, _ := strings.Cut(in.Test, "/")
+	var o *runner.Outcome
+	switch {
+	case in.Status == score.StatusInvalidPath:
+		o = &runner.Outcome{Status: score.StatusInvalidPath}
+	case s.abort != nil:
+		o = &runner.Outcome{Status: score.StatusCrash, Detail: "run aborted: " + s.abort.Error()}
+	default:
+		var err error
+		o, err = s.ans.answer(suite, in, qs)
+		if errors.Is(err, runner.ErrTooManyFailures) {
+			s.abort = err
+			s.sum.Aborted = err.Error()
+			logf("harness run: " + err.Error() + "; the remaining tests are scored as no answers")
+		} else if err != nil {
+			return fmt.Errorf("%s: %w", in.Test, err)
+		}
+	}
+	s.sum.Tests++
+	s.sum.Statuses[o.Status]++
+	if (o.Status != score.StatusOK || len(o.Stderr) > 0) && s.logged < maxLoggedTests && o.Status != score.StatusInvalidPath && s.abort == nil {
+		// Adapter output is untrusted: every line is quoted, so escapes
+		// and `::` workflow commands never reach a terminal or CI log.
+		s.logged++
+		logf(fmt.Sprintf("%s: %s %s", safetext.Quote(in.Test), o.Status, safetext.Quote(o.Detail)))
+		for _, l := range safetext.Lines(o.Stderr, 10) {
+			logf("  stderr " + l)
+		}
+		if s.logged == maxLoggedTests {
+			logf("harness run: no more per-test logs")
+		}
+	}
+	for i := range recs {
+		var t *string
+		if a, ok := o.Answers[recs[i].ID]; ok && a.Type != nil {
+			t = a.Type
+			if s.ad.IsPlaceholder(*t) {
+				s.sum.PlaceholderAnswer++
+				t = nil
+			}
+		}
+		s.sc.Add(&recs[i], t)
+	}
+	return nil
+}
+
+// sandboxFor picks the sandbox: a container when a runtime is available
+// (or asked for), local only when asked for.
+func sandboxFor(mode, runtime, image string, ad *adapter.Adapter, build string, lim config.Limits) (runner.Sandbox, error) {
+	switch mode {
+	case "local":
+		logf("harness run: LOCAL MODE: timeout and output caps only; no network, disk, process-count or filesystem isolation, and processes that leave the adapter's process group can outlive the run. Debugging only, never for publication.")
+		return &runner.Local{}, nil
+	case "container":
+	default:
+		return nil, fmt.Errorf("run: --sandbox must be container or local")
+	}
+	if runtime == "" {
+		if runtime = runner.Available(); runtime == "" {
+			return nil, errors.New("run: no docker or podman server answers; start one, or use --sandbox local for a debugging run")
+		}
+	}
+	if image == "" {
+		image = ad.Image
+	}
+	if image == "" {
+		return nil, errors.New("run: no container image (set image in adapter.toml or pass --image)")
+	}
+	c := &runner.Container{Runtime: runtime, Image: image, MemoryBytes: lim.MemoryBytes, DiskBytes: lim.DiskBytes, Pids: lim.Pids,
+		Mounts: []runner.Mount{{Host: build, Container: "/adapter"}}}
+	return c, c.Check()
+}
+
+func cmdRun(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	var lockPath, configPath, out, filter, name, adaptersDir, buildDir, sandbox, runtime, image, baselines string
+	fs.StringVar(&lockPath, "lock", "corpus.lock", "path to corpus.lock")
+	fs.StringVar(&configPath, "config", "harness.toml", "path to harness.toml")
+	fs.StringVar(&out, "out", "", "write summary.json and selfcheck.json here (must not exist or be empty)")
+	fs.StringVar(&filter, "filter", "", "only baselines whose file name matches this glob (debugging; partial)")
+	fs.StringVar(&name, "adapter", "", "adapter name (adapters/<name>/adapter.toml)")
+	fs.StringVar(&adaptersDir, "adapters", "adapters", "adapters directory")
+	fs.StringVar(&buildDir, "build", "", "the adapter's build directory (holds what run names under {build})")
+	fs.StringVar(&sandbox, "sandbox", "container", "container (docker or podman, DESIGN.md 3.2) or local (debugging only)")
+	fs.StringVar(&runtime, "runtime", "", "docker or podman (default: the first that answers)")
+	fs.StringVar(&image, "image", "", "container image (default: adapter.toml image)")
+	fs.StringVar(&baselines, "baselines", "", "baselines adapters: a directory the checker already wrote <suite>/<variant>.types into; without it the harness runs the checker")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || name == "" || out == "" {
+		return errors.New("run: --adapter and --out are required")
+	}
+	l, err := lock.Load(lockPath)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	ad, err := adapter.Load(adaptersDir, name)
+	if err != nil {
+		return err
+	}
+	if err := emptyDir(out); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	c := &common{lock: l, config: cfg, filter: filter}
+	co, err := openCorpus(c)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	sum := &RunSummary{Checker: ad.Name, Repository: ad.Repository, Kind: ad.Kind, Tag: l.Tag, Commit: l.Commit,
+		ParserVersion: parserVersion, Statuses: map[string]int{}, Partial: filter != ""}
+	var ans answerer
+	switch ad.Kind {
+	case adapter.KindProtocol:
+		if buildDir == "" {
+			return errors.New("run: --build is required for a protocol adapter")
+		}
+		if buildDir, err = filepath.Abs(buildDir); err != nil {
+			return err
+		}
+		sb, err := sandboxFor(sandbox, runtime, image, ad, buildDir, cfg.Limits)
+		if err != nil {
+			return err
+		}
+		sum.Sandbox, sum.DebugOnly = sb.Name(), sb.Name() == "local"
+		buildVar, path := "/adapter", "/adapter/bin:/usr/local/bin:/usr/bin:/bin"
+		if sum.DebugOnly {
+			buildVar, path = buildDir, filepath.Join(buildDir, "bin")+":/usr/bin:/bin"
+		}
+		argv, err := ad.Argv(map[string]string{"{build}": buildVar})
+		if err != nil {
+			return err
+		}
+		r, err := runner.New(argv, sb, runner.Env(path), runner.LimitsFrom(cfg.Limits))
+		if err != nil {
+			return err
+		}
+		ans = &protocolAnswerer{r: r}
+	case adapter.KindBaselines:
+		roots := map[string]string{}
+		for _, s := range l.Suites {
+			roots[s] = co.SuitePaths(s).TestsRoot
+		}
+		ba, err := newBaselinesAnswerer(ad, baselines, buildDir, sandbox, co, roots)
+		if err != nil {
+			return err
+		}
+		sum.Sandbox, sum.DebugOnly = ba.sandbox, ba.sandbox != "container"
+		ans = ba
+	}
+	defer ans.close()
+	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum,
+		sc: score.New(normalise.Normalise, normalise.Version)}
+	counts, err := build(c, co, &reference.Outputs{Answers: sink, Inputs: sink})
+	if err != nil {
+		return err
+	}
+	sink.flush(score.StatusCrash, "no test case")
+	if p, ok := ans.(*protocolAnswerer); ok {
+		sum.Restarts = p.r.Restarts
+	}
+	sum.Summary = sink.sc.S
+	sum.Seconds = int64(time.Since(start).Seconds())
+
+	res := sink.self.result()
+	fails := selfCheckFailures(res.Summary, &counts.Total, l.SelfCheck, counts.Partial)
+	res.Partial = counts.Partial
+	res.Pass = len(fails) == 0 && !counts.Partial
+	if err := writeJSON(filepath.Join(out, "summary.json"), sum); err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(out, "selfcheck.json"), res); err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(out, "counts.json"), counts); err != nil {
+		return err
+	}
+	fmt.Print(formatRun(sum, res))
+	switch {
+	case sum.Aborted != "":
+		return errors.New("run aborted: " + sum.Aborted)
+	case len(fails) > 0:
+		return errors.New("self-check failed: " + strings.Join(fails, "; "))
+	case counts.Partial:
+		return errors.New("partial run (--filter): numbers are for debugging only")
+	}
+	return nil
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
+
+// formatRun prints the headline numbers, each with its unambiguous-only
+// value next to it (DESIGN.md 4.1).
+func formatRun(s *RunSummary, self *SelfCheck) string {
+	var b strings.Builder
+	a, u, ne := s.Summary.All, s.Summary.Unambiguous, s.Summary.NoErrorTests
+	pair := func(n, d, un, ud int) string {
+		return fmt.Sprintf("%s (unambiguous %s)", score.Pct(n, d), score.Pct(un, ud))
+	}
+	mode := s.Sandbox
+	if s.DebugOnly {
+		mode += ", debugging only"
+	}
+	fmt.Fprintf(&b, "%s at %s [%s]\n", s.Checker, s.Tag, mode)
+	fmt.Fprintf(&b, "  N           %d (unambiguous %d)\n", a.N, u.N)
+	fmt.Fprintf(&b, "  coverage    %s\n", pair(a.Covered, a.N, u.Covered, u.N))
+	fmt.Fprintf(&b, "  exact       %s\n", pair(a.Exact, a.N, u.Exact, u.N))
+	fmt.Fprintf(&b, "  normalised  %s\n", pair(a.Normalised, a.N, u.Normalised, u.N))
+	fmt.Fprintf(&b, "  precision   %s (unambiguous %s); declined %d (unambiguous %d); wrong %d; any/unknown/never matches %d\n",
+		score.Pct(a.Normalised, a.Covered), score.Pct(u.Normalised, u.Covered), a.Declined(), u.Declined(), a.Wrong(), a.TrivialMatches)
+	fmt.Fprintf(&b, "  without error tests: coverage %s, exact %s, normalised %s\n",
+		score.Pct(ne.Covered, ne.N), score.Pct(ne.Exact, ne.N), score.Pct(ne.Normalised, ne.N))
+	keys := make([]string, 0, len(s.Statuses))
+	for k := range s.Statuses {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var st []string
+	for _, k := range keys {
+		st = append(st, fmt.Sprintf("%s %d", k, s.Statuses[k]))
+	}
+	fmt.Fprintf(&b, "  tests       %d: %s; restarts %d; %ds\n", s.Tests, strings.Join(st, ", "), s.Restarts, s.Seconds)
+	sa, su := self.Summary.All, self.Summary.Unambiguous
+	fmt.Fprintf(&b, "self-check: N=%d covered=%s exact=%s normalised=%s (unambiguous exact %s); pass=%v\n",
+		sa.N, score.Pct(sa.Covered, sa.N), score.Pct(sa.Exact, sa.N), score.Pct(sa.Normalised, sa.N), score.Pct(su.Exact, su.N), self.Pass)
+	return b.String()
+}
+
+// baselinesAnswerer answers from `.types` files a checker wrote for the whole
+// corpus (tsrs-test). Each file is parsed with the reference parser against
+// the same test case, and an entry answers the reference entry with the same
+// file, line, text and span.
+type baselinesAnswerer struct {
+	dir     string
+	roots   map[string]string
+	sandbox string
+	tmp     string
+}
+
+func (b *baselinesAnswerer) close() {
+	if b.tmp != "" {
+		os.RemoveAll(b.tmp)
+	}
+}
+
+func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *corpus.Corpus, roots map[string]string) (*baselinesAnswerer, error) {
+	b := &baselinesAnswerer{dir: dir, roots: roots, sandbox: "given"}
+	if dir == "" {
+		if sandbox != "local" {
+			return nil, errors.New("run: running a baselines adapter is local only for now; pass --sandbox local, or --baselines with its output")
+		}
+		logf("harness run: LOCAL MODE for " + ad.Name + ": debugging only")
+		tmp, err := os.MkdirTemp("", "ts-conformance-baselines-")
+		if err != nil {
+			return nil, err
+		}
+		b.tmp, b.dir, b.sandbox = tmp, tmp, "local"
+		vars := map[string]string{"{build}": build, "{tests}": co.TestsDir, "{out}": tmp}
+		argv, err := ad.Argv(vars)
+		if err != nil {
+			b.close()
+			return nil, err
+		}
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env = runner.Env(os.Getenv("PATH"))
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		logf("harness run: " + safetext.Quote(strings.Join(argv, " ")))
+		if err := cmd.Run(); err != nil {
+			b.close()
+			return nil, fmt.Errorf("run: %s: %w", ad.Name, err)
+		}
+	}
+	if err := checkTree(b.dir); err != nil {
+		b.close()
+		return nil, err
+	}
+	return b, nil
+}
+
+// checkTree accepts only directories and regular files with one link: the
+// output is untrusted (DESIGN.md 3.2, Build).
+func checkTree(dir string) error {
+	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			return nil
+		}
+		if !fi.Mode().IsRegular() || nlink(fi) != 1 {
+			return fmt.Errorf("run: %s is not a regular file with one link", p)
+		}
+		return nil
+	})
+}
+
+// recordSink keeps the records of the types files it is given.
+type recordSink struct{ recs []reference.Record }
+
+func (r *recordSink) Put(name string, data []byte) error {
+	if !strings.HasPrefix(name, "types/") {
+		return nil
+	}
+	recs, err := readJSONL[reference.Record](data)
+	r.recs = append(r.recs, recs...)
+	return err
+}
+
+type spanKey struct {
+	file, text string
+	line       int
+	start, end int
+}
+
+func keyOf(file string, line int, text string, start, end *int) spanKey {
+	k := spanKey{file: file, text: text, line: line, start: -1, end: -1}
+	if start != nil && end != nil {
+		k.start, k.end = *start, *end
+	}
+	return k
+}
+
+func globEscape(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+	return r.Replace(s)
+}
+
+func (b *baselinesAnswerer) answer(suite string, in *reference.TestInput, qs []reference.Query) (*runner.Outcome, error) {
+	variant := strings.TrimPrefix(in.Test, suite+"/")
+	o := &runner.Outcome{Status: score.StatusOK, Answers: map[string]score.Answer{}}
+	sdir := filepath.Join(b.dir, suite)
+	if _, err := os.Lstat(filepath.Join(sdir, variant+".types")); err != nil {
+		o.Status, o.Detail = score.StatusCrash, "no .types file written for this test"
+		return o, nil
+	}
+	rs := &recordSink{}
+	if _, err := reference.BuildSuite(suite, sdir, b.roots[suite], &reference.Outputs{Answers: rs}, globEscape(variant+".types")); err != nil {
+		o.Status, o.Detail = score.StatusParseError, "unreadable .types file: "+err.Error()
+		return o, nil
+	}
+	// The checker's entries, by key, in order: entries with the same key
+	// answer the reference's entries with that key in turn.
+	got := map[spanKey][]string{}
+	for _, r := range rs.recs {
+		k := keyOf(r.File, r.Line, r.Text, r.Start, r.End)
+		got[k] = append(got[k], r.Type)
+	}
+	for _, q := range qs {
+		if q.Start == nil || has(q.Flags, reference.FlagUnanchored) {
+			continue
+		}
+		// Query files are virtual paths, records use the baseline's section
+		// names; an id is <test>#<section>#<index>.
+		i, j := strings.Index(q.ID, "#"), strings.LastIndex(q.ID, "#")
+		if i < 0 || j <= i {
+			return nil, fmt.Errorf("query id %q has no section", q.ID)
+		}
+		k := keyOf(q.ID[i+1:j], q.Line, q.Text, q.Start, q.End)
+		if ts := got[k]; len(ts) > 0 {
+			t := ts[0]
+			got[k] = ts[1:]
+			o.Answers[q.ID] = score.Answer{Type: &t}
+		} else {
+			o.Answers[q.ID] = score.Answer{Reason: "no-entry"}
+		}
+	}
+	return o, nil
+}

@@ -13,7 +13,7 @@ func TestRepoConfig(t *testing.T) {
 	}
 	// DESIGN.md 3.1 values.
 	want := Limits{TimeoutSeconds: 30, MemoryBytes: 4 << 30, DiskBytes: 1 << 30,
-		StdoutBytes: 64 << 20, StdoutLineBytes: 1 << 20, StderrBytes: 1 << 20, Pids: 512}
+		StdoutBytes: 64 << 20, StdoutLineBytes: 1 << 20, StderrBytes: 1 << 20, Pids: 512, MaxConsecutiveFailures: 50}
 	if c.Limits != want || c.MaxWorkers != 4 || c.RefPolicy != RefLatestRelease || c.RefPolicyFallback != RefDefaultBranchHead {
 		t.Fatalf("got %+v", c)
 	}

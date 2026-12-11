@@ -21,13 +21,22 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: gofmt
-        run: test -z "$(gofmt -l harness)" || { gofmt -l harness; exit 1; }
+        run: test -z "$(gofmt -l harness adapters)" || { gofmt -l harness adapters; exit 1; }
       - name: vet
         run: go vet ./...
       - name: build
         run: go build ./...
       - name: test
         run: go test -p 4 ./...
+      # The container sandbox against a real docker (DESIGN.md 3.2): network,
+      # read-only root, user, HOME, a setsid escape killed with the cgroup,
+      # and an OOM kill scored as oom.
+      - name: container sandbox
+        env:
+          TS_CONFORMANCE_CONTAINER_TEST: "1"
+        run: |
+          docker pull docker.io/library/alpine:latest
+          go test -count=1 -run TestContainerSandbox -v ./harness/internal/runner
 
   # Rebuilds both reference archives from a fresh sparse, blobless fetch of
   # the pin and checks their tar sha256 against corpus.lock (issue #11).
