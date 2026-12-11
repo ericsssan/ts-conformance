@@ -54,7 +54,7 @@ Before any git call on a reused checkout the harness reads `.git/config` and `co
 - **timeout** (`timeout_seconds`): the adapter is its own process group and the whole group gets SIGKILL;
 - **memory** (`memory_bytes`): the group's resident set is sampled every 250 ms with `ps` and the group is killed past the cap (`oom`). This is an approximation for local runs; the enforced cap is the container's cgroup (slice 3b);
 - **stdout** (`stdout_bytes`, `stdout_line_bytes`): the harness counts bytes as it reads and stops at the caps (`output-limit`);
-- **stderr** (`stderr_bytes`): the first bytes per test are kept for the log, the rest is drained and dropped.
+- **stderr** (`stderr_bytes`): the first bytes per test are kept for the log, the rest is drained and dropped (drained concurrently, so a line written just before a reply may be filed under the next test).
 
 A reply must be one JSON object with exactly `test`, `status` and `results`, for the test asked, with an adapter status (`ok`, `crash`, `parse-error`, `unsupported-options`) and results only with `ok`; result ids follow the rules in `internal/score`. Anything else is `protocol-error`. After a limit, a protocol error or the adapter exiting (`crash`), the group is killed and the adapter restarted for the next test.
 
