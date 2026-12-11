@@ -1,16 +1,16 @@
 // Package lock reads corpus.lock (DESIGN.md 2.5).
 //
-// The file uses a small subset of TOML: comments, `key = "string"` and
-// `key = ["a", "b"]`. Anything else is an error, so the lock cannot silently
-// carry values this reader does not understand.
+// The file uses the TOML subset of package minitoml; unknown keys are an
+// error, so the lock cannot silently carry values this reader does not
+// understand.
 package lock
 
 import (
 	"fmt"
 	"os"
 	"regexp"
-	"strconv"
-	"strings"
+
+	"github.com/ericsssan/ts-conformance/harness/internal/minitoml"
 )
 
 // Layouts of the TypeScript repository (CHECKERS.md, "Layout by version").
@@ -27,6 +27,17 @@ type Lock struct {
 	Suites          []string
 	InputsSHA256    string
 	AnswersSHA256   string
+	// SelfCheck holds the tier 1 self-check limits, which are measured on
+	// one pin. Commit must equal typescript_commit, so moving the pin
+	// without revisiting the limits fails to load.
+	SelfCheck SelfCheckLimits
+}
+
+// SelfCheckLimits bound the reference counts the self-check accepts.
+type SelfCheckLimits struct {
+	Commit        string
+	MaxUnanchored int
+	MaxMisaligned int
 }
 
 var (
@@ -45,51 +56,46 @@ func Load(path string) (*Lock, error) {
 }
 
 func Parse(src string) (*Lock, error) {
+	kv, err := minitoml.Parse("corpus.lock", src)
+	if err != nil {
+		return nil, err
+	}
 	l := &Lock{}
-	seen := map[string]bool{}
-	for i, raw := range strings.Split(src, "\n") {
-		line := strings.TrimSpace(stripComment(raw))
-		if line == "" {
-			continue
+	strs := map[string]*string{
+		"typescript_tag": &l.Tag, "typescript_commit": &l.Commit, "layout": &l.Layout,
+		"submodule_commit": &l.SubmoduleCommit, "inputs_sha256": &l.InputsSHA256,
+		"answers_sha256": &l.AnswersSHA256, "selfcheck_commit": &l.SelfCheck.Commit,
+	}
+	ints := map[string]*int{
+		"selfcheck_max_unanchored": &l.SelfCheck.MaxUnanchored,
+		"selfcheck_max_misaligned": &l.SelfCheck.MaxMisaligned,
+	}
+	for key, v := range kv {
+		bad := func(want string) error {
+			return fmt.Errorf("corpus.lock:%d: %s: expected %s", v.Line, key, want)
 		}
-		key, val, ok := strings.Cut(line, "=")
-		if !ok {
-			return nil, fmt.Errorf("corpus.lock:%d: expected key = value", i+1)
-		}
-		key, val = strings.TrimSpace(key), strings.TrimSpace(val)
-		if seen[key] {
-			return nil, fmt.Errorf("corpus.lock:%d: duplicate key %q", i+1, key)
-		}
-		seen[key] = true
-		var err error
-		switch key {
-		case "suites":
-			l.Suites, err = parseArray(val)
-		case "typescript_tag", "typescript_commit", "layout", "submodule_commit", "inputs_sha256", "answers_sha256":
-			var s string
-			s, err = strconv.Unquote(val)
-			if err == nil && !strings.HasPrefix(val, `"`) {
-				err = fmt.Errorf("expected a double-quoted string")
+		if p, ok := strs[key]; ok {
+			if v.Kind != minitoml.String {
+				return nil, bad("a double-quoted string")
 			}
-			switch key {
-			case "typescript_tag":
-				l.Tag = s
-			case "typescript_commit":
-				l.Commit = s
-			case "layout":
-				l.Layout = s
-			case "submodule_commit":
-				l.SubmoduleCommit = s
-			case "inputs_sha256":
-				l.InputsSHA256 = s
-			case "answers_sha256":
-				l.AnswersSHA256 = s
+			*p = v.Str
+		} else if p, ok := ints[key]; ok {
+			if v.Kind != minitoml.Int || v.Int < 0 || v.Int > 1<<30 {
+				return nil, bad("a non-negative integer")
 			}
-		default:
-			return nil, fmt.Errorf("corpus.lock:%d: unknown key %q", i+1, key)
+			*p = int(v.Int)
+		} else if key == "suites" {
+			if v.Kind != minitoml.Array {
+				return nil, bad("an array")
+			}
+			l.Suites = v.Arr
+		} else {
+			return nil, fmt.Errorf("corpus.lock:%d: unknown key %q", v.Line, key)
 		}
-		if err != nil {
-			return nil, fmt.Errorf("corpus.lock:%d: %s: %v", i+1, key, err)
+	}
+	for _, k := range []string{"selfcheck_commit", "selfcheck_max_unanchored", "selfcheck_max_misaligned"} {
+		if _, ok := kv[k]; !ok {
+			return nil, fmt.Errorf("corpus.lock: %s is required", k)
 		}
 	}
 	return l, l.validate()
@@ -122,52 +128,13 @@ func (l *Lock) validate() error {
 			return fmt.Errorf("corpus.lock: bad suite name %q", s)
 		}
 	}
+	if l.SelfCheck.Commit != l.Commit {
+		return fmt.Errorf("corpus.lock: selfcheck_commit %q is not typescript_commit: the self-check limits were measured on another pin; re-measure them and update all three selfcheck_ keys", l.SelfCheck.Commit)
+	}
 	for k, v := range map[string]string{"inputs_sha256": l.InputsSHA256, "answers_sha256": l.AnswersSHA256} {
 		if v != "" && !hex64.MatchString(v) {
 			return fmt.Errorf("corpus.lock: %s must be empty or 64 lowercase hex digits", k)
 		}
 	}
 	return nil
-}
-
-func stripComment(s string) string {
-	inStr := false
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			if inStr {
-				i++
-			}
-		case '"':
-			inStr = !inStr
-		case '#':
-			if !inStr {
-				return s[:i]
-			}
-		}
-	}
-	return s
-}
-
-func parseArray(v string) ([]string, error) {
-	if !strings.HasPrefix(v, "[") || !strings.HasSuffix(v, "]") {
-		return nil, fmt.Errorf("expected an array")
-	}
-	inner := strings.TrimSpace(v[1 : len(v)-1])
-	var out []string
-	if inner == "" {
-		return out, nil
-	}
-	for _, p := range strings.Split(inner, ",") {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		s, err := strconv.Unquote(p)
-		if err != nil || !strings.HasPrefix(p, `"`) {
-			return nil, fmt.Errorf("bad array element %s", p)
-		}
-		out = append(out, s)
-	}
-	return out, nil
 }

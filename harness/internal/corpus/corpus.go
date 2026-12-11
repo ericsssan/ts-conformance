@@ -9,7 +9,9 @@ package corpus
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,13 +126,17 @@ func Open(l *lock.Lock, cacheRoot string) (*Corpus, error) {
 	return &Corpus{Lock: l, MainDir: mainDir, TestsDir: testsDir}, nil
 }
 
-// checkRoot refuses a cache root that is missing, not a directory, not
-// owned by the current user, or writable by group or others: anyone who can
-// write there can change what the harness reads as the reference.
+// checkRoot refuses a cache root that is missing, a symlink, not a
+// directory, not owned by the current user, or writable by group or others:
+// anyone who can write there can change what the harness reads as the
+// reference. Group and other read is allowed: the corpus is public data.
 func checkRoot(root string) error {
 	fi, err := os.Lstat(root)
 	if err != nil {
 		return fmt.Errorf("cache root: %w", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("cache root %s is a symlink; point TS_CONFORMANCE_CACHE at the real directory", root)
 	}
 	if !fi.IsDir() {
 		return fmt.Errorf("cache root %s is not a directory", root)
@@ -145,8 +151,11 @@ func checkRoot(root string) error {
 }
 
 // verify checks a reused checkout: HEAD is the pin and the worktree has no
-// changes, staged, unstaged or untracked.
+// changes, staged, unstaged, untracked or ignored.
 func verify(dir, commit string) error {
+	if err := checkGitConfig(dir); err != nil {
+		return err
+	}
 	head, err := git(dir, "rev-parse", "HEAD")
 	if err != nil {
 		return err
@@ -154,7 +163,7 @@ func verify(dir, commit string) error {
 	if strings.TrimSpace(head) != commit {
 		return fmt.Errorf("%s: HEAD is %s, want %s (delete it and run `harness fetch`)", dir, strings.TrimSpace(head), commit)
 	}
-	st, err := git(dir, "status", "--porcelain", "--untracked-files=all")
+	st, err := git(dir, "status", "--porcelain", "--untracked-files=all", "--ignored")
 	if err != nil {
 		return err
 	}
@@ -218,7 +227,11 @@ func ensure(dir, commit string, patterns []string, log func(string)) error {
 		log("reusing " + dir)
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		if err := checkGitConfig(dir); err != nil {
+			return err
+		}
+	} else {
 		log("init " + dir)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
@@ -269,11 +282,76 @@ var gitHardening = []string{
 	"-c", "protocol.https.allow=always",
 }
 
+// gitEnv is the caller's environment without any GIT_* variable (GIT_DIR,
+// GIT_CONFIG_COUNT/KEY_n/VALUE_n, GIT_CONFIG_PARAMETERS, GIT_EXEC_PATH,
+// GIT_SSH_COMMAND, ...), plus the harness's own.
 func gitEnv() []string {
-	return append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
+}
+
+// deniedConfig are prefixes of repository config keys that can make git run
+// a command or read more config, which the -c hardening flags do not cover:
+// filter and diff drivers (run by `git status` through .gitattributes),
+// include.path and includeIf, and command-valued core settings.
+var deniedConfig = []string{
+	"filter.", "diff.", "include.", "includeif.", "merge.",
+	"core.fsmonitor", "core.hookspath", "core.sshcommand", "core.gitproxy",
+	"core.askpass", "core.pager", "core.editor", "core.attributesfile", "core.excludesfile",
+	"credential.", "url.", "http.", "uploadpack.", "remote.origin.uploadpack", "remote.origin.receivepack",
+	"remote.origin.proxy", "protocol.", "alias.", "submodule.", "gpg.",
+}
+
+// checkGitConfig refuses a checkout whose .git/config (or
+// config.worktree) has a denied key or an origin other than TypeScript's.
+// The files are read by `git config --file --no-includes`, which runs no
+// driver and follows no include.
+func checkGitConfig(dir string) error {
+	for _, name := range []string{"config", "config.worktree"} {
+		p := filepath.Join(dir, ".git", name)
+		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) && name == "config.worktree" {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", p)
+		}
+		out, err := gitIn(os.TempDir(), "config", "--file", p, "--no-includes", "--list")
+		if err != nil {
+			return err
+		}
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if line == "" {
+				continue
+			}
+			key, val, _ := strings.Cut(line, "=")
+			key = strings.ToLower(key)
+			for _, d := range deniedConfig {
+				if strings.HasPrefix(key, d) {
+					return fmt.Errorf("%s sets %s, which the harness does not allow (delete %s and run `harness fetch`)", p, key, dir)
+				}
+			}
+			if key == "remote.origin.url" && val != remote {
+				return fmt.Errorf("%s: remote.origin.url is %q, want %s", p, val, remote)
+			}
+		}
+	}
+	return nil
 }
 
 func git(dir string, args ...string) (string, error) {
+	return gitIn(dir, args...)
+}
+
+func gitIn(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append(append([]string{}, gitHardening...), args...)...)
 	cmd.Dir = dir
 	cmd.Env = gitEnv()
@@ -283,4 +361,39 @@ func git(dir string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s (in %s): %v: %s", strings.Join(args, " "), dir, err, strings.TrimSpace(errb.String()))
 	}
 	return out.String(), nil
+}
+
+// libDir is where the pin keeps the lib .d.ts files tsgo bundles (both
+// layouts).
+const libDir = "tsc/internal/bundled/libs"
+
+// LibFile is one lib file at the pin. Its contents are not part of the
+// sparse checkout; GitBlob (the object id from the pinned tree) names them
+// exactly, and the runner mounts them from the pin (DESIGN.md 3.2).
+type LibFile struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	GitBlob string `json:"git_blob"`
+}
+
+// LibFiles lists the lib files in the pinned commit's tree. It reads only
+// the tree, which a blobless checkout has, so it needs no fetch.
+func (c *Corpus) LibFiles() ([]LibFile, error) {
+	out, err := git(c.MainDir, "ls-tree", "--full-tree", c.Lock.Commit, libDir+"/")
+	if err != nil {
+		return nil, err
+	}
+	var libs []LibFile
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		meta, p, ok := strings.Cut(line, "\t")
+		f := strings.Fields(meta)
+		if !ok || len(f) != 3 || f[1] != "blob" || !strings.HasSuffix(p, ".d.ts") {
+			continue
+		}
+		libs = append(libs, LibFile{Name: strings.TrimPrefix(p, libDir+"/"), Path: p, GitBlob: f[2]})
+	}
+	if len(libs) == 0 {
+		return nil, fmt.Errorf("no lib files under %s at %s", libDir, c.Lock.Commit)
+	}
+	return libs, nil
 }

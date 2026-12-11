@@ -2,6 +2,7 @@ package reference
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -145,7 +146,7 @@ func TestBuildSuite(t *testing.T) {
 	}, "\r\n"))
 	write(filepath.Join(bdir, "m(target=es5).errors.txt"), "")
 	out := filepath.Join(dir, "out")
-	c, err := BuildSuite("compiler", bdir, filepath.Join(dir), out, "")
+	c, err := BuildSuite("compiler", bdir, filepath.Join(dir), &Outputs{Answers: DirSink(out), Inputs: DirSink(out)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +155,7 @@ func TestBuildSuite(t *testing.T) {
 		c.MisalignedSections != 0 || c.UnmatchedSections != 0 {
 		t.Errorf("counts %+v", c)
 	}
-	b, err := os.ReadFile(filepath.Join(out, "compiler", "m(target=es5).jsonl"))
+	b, err := os.ReadFile(filepath.Join(out, "types", "compiler", "m(target=es5).jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +163,32 @@ func TestBuildSuite(t *testing.T) {
 	want := `{"id":"compiler/m(target=es5)#a.ts#0","file":"a.ts","line":0,"start":13,"end":14,"text":"a","type":"1","flags":["in_error_test"]}`
 	if first != want {
 		t.Errorf("first record\n got %s\nwant %s", first, want)
+	}
+	// Inputs: the variant's options, the files by virtual path, and
+	// queries without types.
+	b, err = os.ReadFile(filepath.Join(out, "tests", "compiler", "m(target=es5).json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ti TestInput
+	if err := json.Unmarshal(b, &ti); err != nil {
+		t.Fatal(err)
+	}
+	if ti.Test != "compiler/m(target=es5)" || ti.Status != "ok" || ti.Options["target"] != "es5" || len(ti.Options) != 1 ||
+		len(ti.Files) != 2 || ti.Files[0].Name != "/.src/a.ts" || ti.Files[0].Text != "export const a = 1;" || ti.Case != "tests/cases/compiler/m.ts" {
+		t.Errorf("test input %+v", ti)
+	}
+	b, err = os.ReadFile(filepath.Join(out, "queries", "compiler", "m(target=es5).jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first = strings.SplitN(string(b), "\n", 2)[0]
+	want = `{"id":"compiler/m(target=es5)#a.ts#0","file":"/.src/a.ts","line":0,"start":13,"end":14,"text":"a","flags":["in_error_test"]}`
+	if first != want {
+		t.Errorf("first query\n got %s\nwant %s", first, want)
+	}
+	if strings.Contains(string(b), `"type"`) {
+		t.Error("queries carry types")
 	}
 }
 
@@ -233,7 +260,7 @@ func TestBuildSuiteHeaderConfined(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(filepath.Dir(troot), "outside.ts"), []byte("x;"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := BuildSuite("compiler", bdir, troot, "", ""); err == nil {
+		if _, err := BuildSuite("compiler", bdir, troot, nil, ""); err == nil {
 			t.Errorf("header %q: no error", h)
 		}
 	}
@@ -249,7 +276,7 @@ func TestBuildSuiteHeaderConfined(t *testing.T) {
 	if err := os.Symlink(out, filepath.Join(troot, "tests", "x.ts")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := BuildSuite("compiler", bdir, troot, "", ""); err == nil {
+	if _, err := BuildSuite("compiler", bdir, troot, nil, ""); err == nil {
 		t.Error("symlink: no error")
 	}
 }
@@ -258,13 +285,13 @@ func TestBuildSuiteReadErrors(t *testing.T) {
 	bl := "//// [tests/x.ts] ////\n\n=== x.ts ===\nx;\n>x : any\n"
 	// Missing file: counted, not fatal.
 	bdir, troot := fixture(t, map[string][]byte{"tests/y.ts": []byte("")}, map[string]string{"x.types": bl})
-	c, err := BuildSuite("compiler", bdir, troot, "", "")
+	c, err := BuildSuite("compiler", bdir, troot, nil, "")
 	if err != nil || c.MissingTestFile != 1 || c.Unanchored != 1 {
 		t.Errorf("missing: %v %+v", err, c)
 	}
 	// Any other read error (here a directory) aborts.
 	bdir, troot = fixture(t, map[string][]byte{"tests/x.ts/inner": []byte("")}, map[string]string{"x.types": bl})
-	if _, err := BuildSuite("compiler", bdir, troot, "", ""); err == nil || errors.Is(err, os.ErrNotExist) {
+	if _, err := BuildSuite("compiler", bdir, troot, nil, ""); err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Errorf("directory: %v", err)
 	}
 }
@@ -281,11 +308,11 @@ func TestBuildSuiteUTF16(t *testing.T) {
 		"//// [tests/cases/compiler/u.ts] ////", "", "=== u.ts ===", "let \u00e9 = 1;", ">\u00e9 : number", ">1 : 1", "", "\u00e9;", ">\u00e9 : number", "",
 	}, "\n")})
 	out := filepath.Join(filepath.Dir(troot), "out")
-	c, err := BuildSuite("compiler", bdir, troot, out, "")
+	c, err := BuildSuite("compiler", bdir, troot, &Outputs{Answers: DirSink(out)}, "")
 	if err != nil || c.Unanchored != 0 || c.MisalignedSections != 0 || c.Entries != 3 {
 		t.Fatalf("%v %+v", err, c)
 	}
-	got, _ := os.ReadFile(filepath.Join(out, "compiler", "u.jsonl"))
+	got, _ := os.ReadFile(filepath.Join(out, "types", "compiler", "u.jsonl"))
 	lines := strings.Split(strings.TrimSpace(string(got)), "\n")
 	// "let " is 4 bytes, \u00e9 is 2; "1" at 9; second line starts at 12.
 	for i, want := range []string{`"start":4,"end":6`, `"start":9,"end":10`, `"start":12,"end":14`} {

@@ -4,8 +4,10 @@
 // @filename:` starts a new file, lines are joined with "\n" and leading blank
 // lines of each file are dropped.
 //
-// This slice uses it only to give the anchoring step the exact file text the
-// walker saw. Option variants and lib files come in a later slice.
+// It also gives each baseline variant its compiler options: the test's
+// `// @option` settings, with the options named in the variant
+// (`foo(strict=true,target=es2015)`) set to the variant's values, which is
+// how the runner's GetFileBasedTestConfigurations builds a configuration.
 package testcase
 
 import (
@@ -39,12 +41,28 @@ type Unit struct {
 type Test struct {
 	Units   []Unit
 	Options map[string]string // lower-cased names, raw values
+	// Symlinks maps each `// @symlink:` link to the file it follows.
+	Symlinks map[string]string
+	// CurrentDirectory is the absolute directory relative names are
+	// rooted in (SrcFolder unless `// @currentDirectory` says otherwise).
+	CurrentDirectory string
+	// InvalidPath is set when a file, symlink or directory name has a
+	// `..` segment, a NUL byte or a backslash (DESIGN.md 3.2); the test is
+	// then not sent to any adapter.
+	InvalidPath string
 }
 
 // Split parses the text of a test case file named fileName.
 func Split(code, fileName string) Test {
 	var units []Unit
 	opts := map[string]string{}
+	links := map[string]string{}
+	invalid := ""
+	check := func(name string) {
+		if invalid == "" && BadPath(name) {
+			invalid = name
+		}
+	}
 	var cur strings.Builder
 	curName := ""
 	cwd := ""
@@ -59,7 +77,14 @@ func Split(code, fileName string) Test {
 				cwd = val
 			}
 			if name != "filename" {
-				if !(name == "symlink" && curName != "") {
+				if name == "symlink" && curName != "" {
+					for _, l := range strings.Split(val, ",") {
+						if l = strings.TrimSpace(l); l != "" {
+							check(l)
+							links[l] = curName
+						}
+					}
+				} else {
 					opts[name] = val
 				}
 				continue
@@ -69,6 +94,7 @@ func Split(code, fileName string) Test {
 			}
 			cur.Reset()
 			curName = val
+			check(val)
 			continue
 		}
 		if cur.Len() != 0 {
@@ -83,13 +109,103 @@ func Split(code, fileName string) Test {
 
 	dir := SrcFolder
 	if cwd != "" {
+		check(cwd)
 		dir = absolute(cwd, SrcFolder)
 	}
 	for i := range units {
 		units[i].Path = absolute(units[i].Name, dir)
 		units[i].BaselineName = pathReplacer.Replace(units[i].Path)
 	}
-	return Test{Units: units, Options: opts}
+	abs := map[string]string{}
+	for l, target := range links {
+		abs[absolute(l, dir)] = absolute(target, dir)
+	}
+	return Test{Units: units, Options: opts, Symlinks: abs, CurrentDirectory: dir, InvalidPath: invalid}
+}
+
+// BadPath reports a name the harness refuses as a virtual path: one with a
+// NUL byte, a backslash or a `..` segment.
+func BadPath(name string) bool {
+	if strings.ContainsAny(name, "\x00\\") {
+		return true
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+var settingRe = regexp.MustCompile(`(?m)^\/{2}\s*@(\w+)\s*:\s*([^\r\n]*)`)
+
+// Settings returns every `// @name: value` of a test case, as the runner's
+// extractCompilerSettings does: names lower-cased, values trimmed and one
+// trailing `;` dropped, later lines winning.
+func Settings(code string) map[string]string {
+	opts := map[string]string{}
+	for _, m := range settingRe.FindAllStringSubmatch(code, -1) {
+		opts[strings.ToLower(m[1])] = strings.TrimSuffix(strings.TrimSpace(m[2]), ";")
+	}
+	return opts
+}
+
+// notOptions are directives that describe files, not compiler or harness
+// options; they are not sent in a request's options.
+var notOptions = map[string]bool{"filename": true, "symlink": true, "link": true}
+
+// VariantOptions returns the options of one variant. variant is the
+// baseline name without extension (`foo` or `foo(strict=true)`). Each
+// option named in the variant must be set in the test, and its value must
+// be one the test lists (or the test must use `*`); otherwise ok is false.
+func VariantOptions(settings map[string]string, variant string) (opts map[string]string, ok bool) {
+	opts = map[string]string{}
+	for k, v := range settings {
+		if !notOptions[k] {
+			opts[k] = v
+		}
+	}
+	desc := variantDescription(variant, settings)
+	if desc == nil {
+		return opts, true
+	}
+	for _, kv := range desc {
+		k, v := kv[0], kv[1]
+		listed := false
+		for _, e := range strings.Split(settings[k], ",") {
+			e = strings.ToLower(strings.TrimSpace(e))
+			if e == v || e == "*" {
+				listed = true
+			}
+		}
+		if !listed {
+			return opts, false
+		}
+		opts[k] = v
+	}
+	return opts, true
+}
+
+// variantDescription parses the `(k=v,...)` suffix of a variant name. It
+// returns nil when the name has no suffix or the suffix names an option the
+// test does not set (then the parentheses are part of the test's name).
+func variantDescription(variant string, settings map[string]string) [][2]string {
+	if !strings.HasSuffix(variant, ")") {
+		return nil
+	}
+	i := strings.LastIndex(variant, "(")
+	if i < 0 {
+		return nil
+	}
+	var out [][2]string
+	for _, part := range strings.Split(variant[i+1:len(variant)-1], ",") {
+		k, v, ok := strings.Cut(part, "=")
+		if _, set := settings[k]; !ok || !set {
+			return nil
+		}
+		out = append(out, [2]string{k, v})
+	}
+	return out
 }
 
 func absolute(name, dir string) string {

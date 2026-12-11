@@ -8,6 +8,8 @@
   "unmatched_sections": 0,
   "misaligned_sections": 0,
   "duplicate_units": 0,
+  "invalid_path": 0,
+  "variant_mismatch": 0,
   "entries": 15,
   "ambiguous_split": 0,
   "ambiguous_anchor": 1,

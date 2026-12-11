@@ -1,22 +1,25 @@
 // Command harness is the ts-conformance harness.
 //
-//	harness fetch                    fetch the pinned corpus into the cache
-//	harness reference --out DIR      write tier 1 reference records and counts
-//	harness selfcheck --out DIR      reference, then score it against itself
+//	harness fetch                         fetch the pinned corpus into the cache
+//	harness reference --out DIR           write tier 1 reference files and counts
+//	harness selfcheck [--out DIR]         score the reference against itself
+//	harness archive --out DIR             build the inputs and answers archives
+//	harness verify --inputs F --answers F check archives against corpus.lock
 package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
+	"github.com/ericsssan/ts-conformance/harness/internal/archive"
+	"github.com/ericsssan/ts-conformance/harness/internal/config"
 	"github.com/ericsssan/ts-conformance/harness/internal/corpus"
 	"github.com/ericsssan/ts-conformance/harness/internal/lock"
 	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
@@ -29,13 +32,18 @@ func main() {
 		usage()
 	}
 	var err error
+	args := os.Args[2:]
 	switch os.Args[1] {
 	case "fetch":
-		err = cmdFetch(os.Args[2:])
+		err = cmdFetch(args)
 	case "reference":
-		_, _, err = cmdReference(os.Args[2:], "reference")
+		err = cmdReference(args)
 	case "selfcheck":
-		err = cmdSelfcheck(os.Args[2:])
+		err = cmdSelfcheck(args)
+	case "archive":
+		err = cmdArchive(args)
+	case "verify":
+		err = cmdVerify(args)
 	default:
 		usage()
 	}
@@ -46,27 +54,48 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: harness fetch|reference|selfcheck [--lock corpus.lock] [--out DIR]")
+	fmt.Fprintln(os.Stderr, "usage: harness fetch|reference|selfcheck|archive|verify [--lock corpus.lock] [--config harness.toml] [--out DIR] [--filter GLOB] [--inputs F --answers F]")
 	os.Exit(2)
 }
 
 type common struct {
-	lockPath string
-	out      string
-	filter   string
+	lockPath, configPath string
+	out, filter          string
+	inputs, answers      string
+	lock                 *lock.Lock
+	config               *config.Config
 }
 
+// flags parses the common flags and loads and validates corpus.lock and
+// harness.toml, which every command does before anything else.
 func flags(name string, args []string, needOut bool) (*common, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	c := &common{}
 	fs.StringVar(&c.lockPath, "lock", "corpus.lock", "path to corpus.lock")
+	fs.StringVar(&c.configPath, "config", "harness.toml", "path to harness.toml")
 	fs.StringVar(&c.out, "out", "", "output directory (must not exist or be empty)")
-	fs.StringVar(&c.filter, "filter", "", "only baselines whose file name matches this glob (debugging; counts are partial)")
+	if name != "fetch" && name != "verify" {
+		fs.StringVar(&c.filter, "filter", "", "only baselines whose file name matches this glob (debugging; counts are partial and the self-check never passes)")
+	}
+	if name == "verify" {
+		fs.StringVar(&c.inputs, "inputs", "", "inputs archive")
+		fs.StringVar(&c.answers, "answers", "", "answers archive")
+	}
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("%s: unexpected argument %q", name, fs.Arg(0))
+	}
 	if needOut && c.out == "" {
 		return nil, errors.New(name + ": --out is required")
+	}
+	var err error
+	if c.lock, err = lock.Load(c.lockPath); err != nil {
+		return nil, err
+	}
+	if c.config, err = config.Load(c.configPath); err != nil {
+		return nil, err
 	}
 	return c, nil
 }
@@ -78,19 +107,15 @@ func cmdFetch(args []string) error {
 	if err != nil {
 		return err
 	}
-	l, err := lock.Load(c.lockPath)
-	if err != nil {
-		return err
-	}
 	root, err := corpus.CacheRoot()
 	if err != nil {
 		return err
 	}
-	_, err = corpus.Fetch(l, root, logf)
+	_, err = corpus.Fetch(c.lock, root, logf)
 	return err
 }
 
-// Counts is written to <out>/counts.json.
+// Counts is written to <out>/counts.json and the answers manifest.
 type Counts struct {
 	Tag            string                   `json:"typescript_tag"`
 	Commit         string                   `json:"typescript_commit"`
@@ -100,169 +125,305 @@ type Counts struct {
 	ParserVersion  string                   `json:"parser_version"`
 	TestsCommit    string                   `json:"tests_commit"`
 	AnchorSourceOf string                   `json:"anchor_source"`
+	// Partial is set when --filter restricted the baselines.
+	Partial bool `json:"partial,omitempty"`
 }
 
-const parserVersion = "1"
+const parserVersion = "2"
 
-func cmdReference(args []string, name string) (*common, *Counts, error) {
-	c, err := flags(name, args, true)
-	if err != nil {
-		return nil, nil, err
+func pinOf(l *lock.Lock) archive.Pin {
+	p := archive.Pin{Tag: l.Tag, Commit: l.Commit, TestsCommit: l.Commit, Layout: l.Layout, Suites: l.Suites}
+	if l.Layout == lock.LayoutSubmodule {
+		p.TestsCommit = l.SubmoduleCommit
 	}
-	l, err := lock.Load(c.lockPath)
-	if err != nil {
-		return nil, nil, err
-	}
+	return p
+}
+
+func openCorpus(c *common) (*corpus.Corpus, error) {
 	root, err := corpus.CacheRoot()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	co, err := corpus.Open(l, root)
-	if err != nil {
-		return nil, nil, err
-	}
-	if ents, err := os.ReadDir(c.out); err == nil && len(ents) > 0 {
-		return nil, nil, fmt.Errorf("%s is not empty", c.out)
-	}
-	typesDir := filepath.Join(c.out, "types")
-	counts := Counts{Tag: l.Tag, Commit: l.Commit, Layout: l.Layout, ParserVersion: parserVersion,
-		TestsCommit: l.Commit, AnchorSourceOf: "test case files split as tsgo's runner does"}
-	if l.Layout == lock.LayoutSubmodule {
-		counts.TestsCommit = l.SubmoduleCommit
-	}
+	return corpus.Open(c.lock, root)
+}
+
+// build runs the tier 1 reference over every suite of the pin into out.
+func build(c *common, co *corpus.Corpus, out *reference.Outputs) (*Counts, error) {
+	l := c.lock
+	pin := pinOf(l)
+	counts := &Counts{Tag: l.Tag, Commit: l.Commit, Layout: l.Layout, ParserVersion: parserVersion,
+		TestsCommit: pin.TestsCommit, AnchorSourceOf: "test case files split as tsgo's runner does", Partial: c.filter != ""}
 	counts.Total.Suite = "total"
 	for _, s := range l.Suites {
 		p := co.SuitePaths(s)
 		logf("reference " + s)
-		sc, err := reference.BuildSuite(s, p.BaselineDir, p.TestsRoot, typesDir, c.filter)
+		sc, err := reference.BuildSuite(s, p.BaselineDir, p.TestsRoot, out, c.filter)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		counts.Suites = append(counts.Suites, sc)
-		t := &counts.Total
-		t.BaselineFiles += sc.BaselineFiles
-		t.Variants += sc.Variants
-		t.ErrorTests += sc.ErrorTests
-		t.Sections += sc.Sections
-		t.MissingTestFile += sc.MissingTestFile
-		t.UnmatchedSections += sc.UnmatchedSections
-		t.MisalignedSections += sc.MisalignedSections
-		t.DuplicateUnits += sc.DuplicateUnits
-		t.Stats.Add(sc.Stats)
+		counts.Total.Add(sc)
 	}
-	b, _ := json.MarshalIndent(counts, "", "  ")
-	if err := os.WriteFile(filepath.Join(c.out, "counts.json"), append(b, '\n'), 0o644); err != nil {
-		return nil, nil, err
-	}
-	fmt.Println(string(b))
-	return c, &counts, nil
+	return counts, nil
 }
 
-// SelfCheck is the tier 1 self-check result: parsed baselines scored against
-// themselves. It checks the parser and the scorer only (DESIGN.md 4.4).
-type SelfCheck struct {
-	Summary score.Summary `json:"summary"`
-	// Distinct reference type strings, and how many the normaliser's full
-	// grammar parsed (the rest get whitespace normalisation only).
-	TypeStrings        int  `json:"type_strings"`
-	TypeStringsGrammar int  `json:"type_strings_grammar"`
-	Pass               bool `json:"pass"`
-}
-
-// Self-check limits on the reference at the pin (v7.0.2). Lowering them is
-// fine; raising them needs a reason in the pull request.
-const (
-	maxUnanchored = 678
-	maxMisaligned = 3
-)
-
-func cmdSelfcheck(args []string) error {
-	c, counts, err := cmdReference(args, "selfcheck")
-	if err != nil {
-		return err
-	}
-	res, err := selfScore(filepath.Join(c.out, "types"))
-	if err != nil {
-		return err
-	}
-	fails := selfCheckFailures(res.Summary, &counts.Total, c.filter != "")
-	res.Pass = len(fails) == 0
-	b, _ := json.MarshalIndent(res, "", "  ")
-	fmt.Println(string(b))
-	a := res.Summary.All
-	fmt.Printf("self-check: N=%d covered=%s exact=%s normalised=%s (of covered: exact %s); unambiguous exact=%s; pass=%v\n",
-		a.N, score.Pct(a.Covered, a.N), score.Pct(a.Exact, a.N), score.Pct(a.Normalised, a.N),
-		score.Pct(a.Exact, a.Covered), score.Pct(res.Summary.Unambiguous.Exact, res.Summary.Unambiguous.N), res.Pass)
-	if !res.Pass {
-		return errors.New("self-check failed: " + strings.Join(fails, "; "))
+func emptyDir(dir string) error {
+	if ents, err := os.ReadDir(dir); err == nil && len(ents) > 0 {
+		return fmt.Errorf("%s is not empty", dir)
 	}
 	return nil
 }
 
-// selfCheckFailures applies the scorer's self-check and the corpus limits.
-// With a --filter the run is partial and the limits are not applied, but
-// something must still be checked.
-func selfCheckFailures(s score.Summary, t *reference.SuiteCounts, partial bool) []string {
+func printJSON(v any) []byte {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	b = append(b, '\n')
+	os.Stdout.Write(b)
+	return b
+}
+
+func cmdReference(args []string) error {
+	c, err := flags("reference", args, true)
+	if err != nil {
+		return err
+	}
+	co, err := openCorpus(c)
+	if err != nil {
+		return err
+	}
+	if err := emptyDir(c.out); err != nil {
+		return err
+	}
+	d := reference.DirSink(c.out)
+	counts, err := build(c, co, &reference.Outputs{Answers: d, Inputs: d})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(c.out, "counts.json"), printJSON(counts), 0o644)
+}
+
+// SelfCheck is the tier 1 self-check result: parsed baselines scored against
+// themselves. It checks the parser and the scorer only (DESIGN.md 4.4). The
+// constant `any` reference row is scored in the same pass.
+type SelfCheck struct {
+	Summary     score.Summary `json:"summary"`
+	ConstantAny score.Summary `json:"constant_any"`
+	// Distinct reference type strings, and how many the normaliser's full
+	// grammar parsed (the rest get whitespace normalisation only).
+	TypeStrings        int  `json:"type_strings"`
+	TypeStringsGrammar int  `json:"type_strings_grammar"`
+	Partial            bool `json:"partial,omitempty"`
+	Pass               bool `json:"pass"`
+}
+
+// selfScorer is a reference.Sink that reads back every answers file it is
+// given (so the JSONL round trip is part of the check) and scores each
+// record against its own type and against the constant `any` row.
+type selfScorer struct {
+	next  reference.Sink
+	self  *score.Scorer
+	any   *score.Scorer
+	seen  map[string]bool
+	res   SelfCheck
+	files int
+}
+
+func newSelfScorer(next reference.Sink) *selfScorer {
+	return &selfScorer{next: next, seen: map[string]bool{},
+		self: score.New(normalise.Normalise, normalise.Version),
+		any:  score.New(normalise.Normalise, normalise.Version)}
+}
+
+func (s *selfScorer) Put(name string, data []byte) error {
+	if s.next != nil {
+		if err := s.next.Put(name, data); err != nil {
+			return err
+		}
+	}
+	if !strings.HasPrefix(name, "types/") {
+		return nil
+	}
+	s.files++
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	for sc.Scan() {
+		var r reference.Record
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			return fmt.Errorf("%s: %v", name, err)
+		}
+		if !s.seen[r.Type] {
+			s.seen[r.Type] = true
+			s.res.TypeStrings++
+			if _, ok := normalise.Parse(r.Type); ok {
+				s.res.TypeStringsGrammar++
+			}
+		}
+		answer := r.Type
+		s.self.Add(&r, &answer)
+		s.any.Add(&r, score.ConstantAny(r.ID))
+	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("%s: %v", name, err)
+	}
+	return nil
+}
+
+func (s *selfScorer) result() *SelfCheck {
+	s.res.Summary, s.res.ConstantAny = s.self.S, s.any.S
+	return &s.res
+}
+
+func cmdSelfcheck(args []string) error {
+	c, err := flags("selfcheck", args, false)
+	if err != nil {
+		return err
+	}
+	co, err := openCorpus(c)
+	if err != nil {
+		return err
+	}
+	out := &reference.Outputs{}
+	var next reference.Sink
+	if c.out != "" {
+		if err := emptyDir(c.out); err != nil {
+			return err
+		}
+		next = reference.DirSink(c.out)
+		out.Inputs = next
+	}
+	ss := newSelfScorer(next)
+	out.Answers = ss
+	counts, err := build(c, co, out)
+	if err != nil {
+		return err
+	}
+	if c.out != "" {
+		if err := os.WriteFile(filepath.Join(c.out, "counts.json"), printJSON(counts), 0o644); err != nil {
+			return err
+		}
+	} else {
+		printJSON(counts)
+	}
+	res := ss.result()
+	fails := selfCheckFailures(res.Summary, &counts.Total, c.lock.SelfCheck, counts.Partial)
+	res.Partial = counts.Partial
+	res.Pass = len(fails) == 0 && !counts.Partial
+	printJSON(res)
+	a, z := res.Summary.All, res.ConstantAny.All
+	fmt.Printf("self-check: N=%d covered=%s exact=%s normalised=%s (of covered: exact %s); unambiguous exact=%s; pass=%v\n",
+		a.N, score.Pct(a.Covered, a.N), score.Pct(a.Exact, a.N), score.Pct(a.Normalised, a.N),
+		score.Pct(a.Exact, a.Covered), score.Pct(res.Summary.Unambiguous.Exact, res.Summary.Unambiguous.N), res.Pass)
+	fmt.Printf("constant any: covered=%s exact=%s normalised=%s\n",
+		score.Pct(z.Covered, z.N), score.Pct(z.Exact, z.N), score.Pct(z.Normalised, z.N))
+	if len(fails) > 0 {
+		return errors.New("self-check failed: " + strings.Join(fails, "; "))
+	}
+	if counts.Partial {
+		return errors.New("partial run (--filter): the filtered baselines passed, but a filtered self-check is never a pass")
+	}
+	return nil
+}
+
+// selfCheckFailures applies the scorer's self-check and the corpus limits
+// from corpus.lock. With a --filter the run is partial: the corpus limits
+// are not applied (the caller never reports such a run as a pass).
+func selfCheckFailures(s score.Summary, t *reference.SuiteCounts, lim lock.SelfCheckLimits, partial bool) []string {
 	f := score.SelfCheckFailures(s, t.Unanchored)
 	if t.MissingTestFile != 0 {
 		f = append(f, fmt.Sprintf("%d baselines without a test file", t.MissingTestFile))
 	}
+	if t.VariantMismatch != 0 {
+		f = append(f, fmt.Sprintf("%d variants name option values their test does not list", t.VariantMismatch))
+	}
 	if !partial {
-		if t.Unanchored > maxUnanchored {
-			f = append(f, fmt.Sprintf("unanchored %d > %d", t.Unanchored, maxUnanchored))
+		if t.Unanchored > lim.MaxUnanchored {
+			f = append(f, fmt.Sprintf("unanchored %d > %d", t.Unanchored, lim.MaxUnanchored))
 		}
-		if t.MisalignedSections > maxMisaligned {
-			f = append(f, fmt.Sprintf("misaligned sections %d > %d", t.MisalignedSections, maxMisaligned))
+		if t.MisalignedSections > lim.MaxMisaligned {
+			f = append(f, fmt.Sprintf("misaligned sections %d > %d", t.MisalignedSections, lim.MaxMisaligned))
 		}
 	}
 	return f
 }
 
-// selfScore scores every record under typesDir against its own type, as a
-// perfect checker would answer every query it is sent.
-func selfScore(typesDir string) (*SelfCheck, error) {
-	sc := score.New(normalise.Normalise, normalise.Version)
-	seen := map[string]bool{}
-	res := &SelfCheck{}
-	var files []string
-	err := filepath.WalkDir(typesDir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".jsonl") {
-			files = append(files, p)
-		}
-		return err
-	})
+// cmdArchive builds both archives of the pin in one pass and prints their sha256.
+func cmdArchive(args []string) error {
+	c, err := flags("archive", args, true)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	sort.Strings(files)
-	for _, p := range files {
-		f, err := os.Open(p)
+	if c.filter != "" {
+		return errors.New("archive: --filter is not allowed; an archive is always the whole pin")
+	}
+	co, err := openCorpus(c)
+	if err != nil {
+		return err
+	}
+	libs, err := co.LibFiles()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(c.out, 0o755); err != nil {
+		return err
+	}
+	pin := pinOf(c.lock)
+	in, err := archive.Create(filepath.Join(c.out, "inputs.tar.gz"), archive.KindInputs, pin, parserVersion)
+	if err != nil {
+		return err
+	}
+	ans, err := archive.Create(filepath.Join(c.out, "answers.tar.gz"), archive.KindAnswers, pin, parserVersion)
+	if err != nil {
+		in.Abort()
+		return err
+	}
+	counts, err := build(c, co, &reference.Outputs{Answers: ans, Inputs: in})
+	if err == nil {
+		err = in.SetExtra("lib_files", libs)
+	}
+	if err == nil {
+		err = ans.SetExtra("counts", counts)
+	}
+	if err != nil {
+		in.Abort()
+		ans.Abort()
+		return err
+	}
+	inSum, err := in.Close()
+	if err != nil {
+		ans.Abort()
+		return err
+	}
+	ansSum, err := ans.Close()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("inputs_sha256     = %q\nanswers_sha256    = %q\n", inSum, ansSum)
+	if inSum != c.lock.InputsSHA256 || ansSum != c.lock.AnswersSHA256 {
+		logf("archive: these differ from corpus.lock; a pin change PR records them there")
+	}
+	return nil
+}
+
+func cmdVerify(args []string) error {
+	c, err := flags("verify", args, false)
+	if err != nil {
+		return err
+	}
+	if c.inputs == "" && c.answers == "" {
+		return errors.New("verify: give --inputs, --answers or both")
+	}
+	pin := pinOf(c.lock)
+	for _, a := range []struct{ path, kind, want string }{
+		{c.inputs, archive.KindInputs, c.lock.InputsSHA256},
+		{c.answers, archive.KindAnswers, c.lock.AnswersSHA256},
+	} {
+		if a.path == "" {
+			continue
+		}
+		got, err := archive.Open(a.path, a.kind, a.want, pin)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		s := bufio.NewScanner(f)
-		s.Buffer(make([]byte, 1<<20), 64<<20)
-		for s.Scan() {
-			var r reference.Record
-			if err := json.Unmarshal(s.Bytes(), &r); err != nil {
-				f.Close()
-				return nil, fmt.Errorf("%s: %v", p, err)
-			}
-			if !seen[r.Type] {
-				seen[r.Type] = true
-				res.TypeStrings++
-				if _, ok := normalise.Parse(r.Type); ok {
-					res.TypeStringsGrammar++
-				}
-			}
-			answer := r.Type
-			sc.Add(&r, &answer)
-		}
-		f.Close()
-		if err := s.Err(); err != nil {
-			return nil, fmt.Errorf("%s: %v", p, err)
-		}
+		fmt.Printf("%s: %s archive ok, sha256 %s, %d files\n", a.path, a.kind, got.SHA256, len(got.Files))
 	}
-	res.Summary = sc.S
-	return res, nil
+	return nil
 }
