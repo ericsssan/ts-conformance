@@ -1,0 +1,15 @@
+{"id":"compiler/errs#errs.ts#0","file":"errs.ts","line":0,"start":6,"end":8,"text":"ok","type":"true","flags":["in_error_test"]}
+{"id":"compiler/errs#errs.ts#1","file":"errs.ts","line":0,"start":11,"end":15,"text":"true","type":"true","flags":["in_error_test"]}
+{"id":"compiler/errs#errs.ts#2","file":"errs.ts","line":0,"text":"stray","type":"","flags":["in_error_test","unanchored"]}
+{"id":"compiler/multi#a.ts#0","file":"a.ts","line":0,"start":13,"end":14,"text":"a","type":"\"s\""}
+{"id":"compiler/multi#a.ts#1","file":"a.ts","line":0,"start":17,"end":20,"text":"\"s\"","type":"\"s\""}
+{"id":"compiler/multi#b.ts#0","file":"b.ts","line":0,"start":9,"end":10,"text":"a","type":"\"s\"","flags":["ambiguous_anchor"]}
+{"id":"compiler/multi#b.ts#1","file":"b.ts","line":1,"start":31,"end":32,"text":"n","type":"number"}
+{"id":"compiler/multi#b.ts#2","file":"b.ts","line":1,"start":35,"end":43,"text":"a.length","type":"number"}
+{"id":"compiler/multi#b.ts#3","file":"b.ts","line":1,"start":35,"end":36,"text":"a","type":"\"s\""}
+{"id":"compiler/multi#b.ts#4","file":"b.ts","line":1,"start":37,"end":43,"text":"length","type":"number"}
+{"id":"compiler/simple#simple.ts#0","file":"simple.ts","line":0,"start":4,"end":5,"text":"x","type":"number"}
+{"id":"compiler/simple#simple.ts#1","file":"simple.ts","line":0,"start":8,"end":9,"text":"1","type":"1"}
+{"id":"compiler/simple#simple.ts#2","file":"simple.ts","line":1,"start":11,"end":16,"text":"x + x","type":"number"}
+{"id":"compiler/simple#simple.ts#3","file":"simple.ts","line":1,"start":11,"end":12,"text":"x","type":"number"}
+{"id":"compiler/simple#simple.ts#4","file":"simple.ts","line":1,"start":15,"end":16,"text":"x","type":"number"}
