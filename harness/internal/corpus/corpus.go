@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -62,7 +63,8 @@ func CacheRoot() (string, error) {
 // MainPatterns and TestPatterns are the sparse-checkout patterns (non-cone,
 // gitignore syntax) for each checkout.
 func MainPatterns(l *lock.Lock) []string {
-	var p []string
+	// TypeScript's license and notice ship with the archives.
+	p := []string{"/" + LicenseTxt, "/" + NoticeTxt}
 	base := "/tsc/testdata/baselines/reference/"
 	if l.Layout == lock.LayoutSubmodule {
 		base += "submodule/"
@@ -295,20 +297,35 @@ func gitEnv() []string {
 	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
 }
 
-// deniedConfig are prefixes of repository config keys that can make git run
-// a command or read more config, which the -c hardening flags do not cover:
-// filter and diff drivers (run by `git status` through .gitattributes),
-// include.path and includeIf, and command-valued core settings.
-var deniedConfig = []string{
-	"filter.", "diff.", "include.", "includeif.", "merge.",
-	"core.fsmonitor", "core.hookspath", "core.sshcommand", "core.gitproxy",
-	"core.askpass", "core.pager", "core.editor", "core.attributesfile", "core.excludesfile",
-	"credential.", "url.", "http.", "uploadpack.", "remote.origin.uploadpack", "remote.origin.receivepack",
-	"remote.origin.proxy", "protocol.", "alias.", "submodule.", "gpg.",
+// allowedConfig are the only repository config keys a checkout may have:
+// what `git init`, `harness fetch` and `git sparse-checkout` write. A key's
+// value must be one of the listed values; nil allows any value (booleans
+// that change nothing outside the checkout, and the fetch refspec). Every
+// other key is refused, so a new git setting that runs a command or points
+// git elsewhere (core.worktree, filter drivers, include.path, ...) cannot
+// slip past a list of known-bad keys.
+var allowedConfig = map[string][]string{
+	"core.repositoryformatversion":     {"0", "1"},
+	"core.filemode":                    nil,
+	"core.bare":                        {"false"},
+	"core.logallrefupdates":            nil,
+	"core.ignorecase":                  nil,
+	"core.precomposeunicode":           nil,
+	"core.symlinks":                    nil,
+	"core.sparsecheckout":              {"true"},
+	"core.sparsecheckoutcone":          {"false"},
+	"remote.origin.url":                {remote},
+	"remote.origin.fetch":              nil,
+	"remote.origin.promisor":           {"true"},
+	"remote.origin.partialclonefilter": {"blob:none"},
+	"extensions.partialclone":          {"origin"},
+	"extensions.worktreeconfig":        {"true"},
+	"extensions.objectformat":          {"sha1"},
 }
 
 // checkGitConfig refuses a checkout whose .git/config (or
-// config.worktree) has a denied key or an origin other than TypeScript's.
+// config.worktree) has a key outside allowedConfig or a value it does not
+// list, such as an origin other than TypeScript's.
 // The files are read by `git config --file --no-includes`, which runs no
 // driver and follows no include.
 func checkGitConfig(dir string) error {
@@ -334,13 +351,12 @@ func checkGitConfig(dir string) error {
 			}
 			key, val, _ := strings.Cut(line, "=")
 			key = strings.ToLower(key)
-			for _, d := range deniedConfig {
-				if strings.HasPrefix(key, d) {
-					return fmt.Errorf("%s sets %s, which the harness does not allow (delete %s and run `harness fetch`)", p, key, dir)
-				}
+			vals, ok := allowedConfig[key]
+			if !ok {
+				return fmt.Errorf("%s sets %s, which the harness does not allow (delete %s and run `harness fetch`)", p, key, dir)
 			}
-			if key == "remote.origin.url" && val != remote {
-				return fmt.Errorf("%s: remote.origin.url is %q, want %s", p, val, remote)
+			if vals != nil && !slices.Contains(vals, val) {
+				return fmt.Errorf("%s sets %s = %q, which the harness does not allow (want one of %q; delete %s and run `harness fetch`)", p, key, val, vals, dir)
 			}
 		}
 	}
@@ -396,4 +412,47 @@ func (c *Corpus) LibFiles() ([]LibFile, error) {
 		return nil, fmt.Errorf("no lib files under %s at %s", libDir, c.Lock.Commit)
 	}
 	return libs, nil
+}
+
+// The license and notice files at the root of the pinned tree.
+const (
+	LicenseTxt = "LICENSE.txt"
+	NoticeTxt  = "ThirdPartyNoticeText.txt"
+)
+
+// LicenseFiles returns TypeScript's LICENSE.txt and ThirdPartyNoticeText.txt
+// from the pinned checkout, which the archives redistribute. In the
+// submodule layout the test cases come from another tree; its two files
+// must be the same blobs, so one copy covers both.
+func (c *Corpus) LicenseFiles() (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for _, n := range []string{LicenseTxt, NoticeTxt} {
+		if c.Lock.Layout == lock.LayoutSubmodule {
+			a, err := git(c.MainDir, "rev-parse", c.Lock.Commit+":"+n)
+			if err != nil {
+				return nil, err
+			}
+			b, err := git(c.TestsDir, "rev-parse", c.Lock.SubmoduleCommit+":"+n)
+			if err != nil {
+				return nil, err
+			}
+			if a != b {
+				return nil, fmt.Errorf("%s differs between %s and the test-case tree %s", n, c.Lock.Commit, c.Lock.SubmoduleCommit)
+			}
+		}
+		p := filepath.Join(c.MainDir, n)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return nil, err
+		}
+		if !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
+			return nil, fmt.Errorf("%s: not a regular file of at most 1 MiB", p)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		out[n] = b
+	}
+	return out, nil
 }

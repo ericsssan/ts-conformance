@@ -28,3 +28,29 @@ jobs:
         run: go build ./...
       - name: test
         run: go test -p 4 ./...
+
+  # Rebuilds both reference archives from a fresh sparse, blobless fetch of
+  # the pin and checks their tar sha256 against corpus.lock (issue #11).
+  archives:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build
+        run: go build -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
+      - name: fetch the pin
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+        run: |
+          mkdir -m 700 "$TS_CONFORMANCE_CACHE"
+          "$RUNNER_TEMP/harness" fetch
+      - name: archive --check
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+        run: '"$RUNNER_TEMP/harness" archive --check'

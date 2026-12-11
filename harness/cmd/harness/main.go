@@ -4,6 +4,7 @@
 //	harness reference --out DIR           write tier 1 reference files and counts
 //	harness selfcheck [--out DIR]         score the reference against itself
 //	harness archive --out DIR             build the inputs and answers archives
+//	harness archive --check               rebuild in memory, compare with corpus.lock
 //	harness verify --inputs F --answers F check archives against corpus.lock
 package main
 
@@ -62,6 +63,7 @@ type common struct {
 	lockPath, configPath string
 	out, filter          string
 	inputs, answers      string
+	check                bool
 	lock                 *lock.Lock
 	config               *config.Config
 }
@@ -77,6 +79,9 @@ func flags(name string, args []string, needOut bool) (*common, error) {
 	if name != "fetch" && name != "verify" {
 		fs.StringVar(&c.filter, "filter", "", "only baselines whose file name matches this glob (debugging; counts are partial and the self-check never passes)")
 	}
+	if name == "archive" {
+		fs.BoolVar(&c.check, "check", false, "hash the archives without writing them and fail if they differ from corpus.lock")
+	}
 	if name == "verify" {
 		fs.StringVar(&c.inputs, "inputs", "", "inputs archive")
 		fs.StringVar(&c.answers, "answers", "", "answers archive")
@@ -87,7 +92,7 @@ func flags(name string, args []string, needOut bool) (*common, error) {
 	if fs.NArg() != 0 {
 		return nil, fmt.Errorf("%s: unexpected argument %q", name, fs.Arg(0))
 	}
-	if needOut && c.out == "" {
+	if needOut && c.out == "" && !c.check {
 		return nil, errors.New(name + ": --out is required")
 	}
 	var err error
@@ -362,20 +367,41 @@ func cmdArchive(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(c.out, 0o755); err != nil {
-		return err
-	}
-	pin := pinOf(c.lock)
-	in, err := archive.Create(filepath.Join(c.out, "inputs.tar.gz"), archive.KindInputs, pin, parserVersion)
+	lic, err := co.LicenseFiles()
 	if err != nil {
 		return err
 	}
-	ans, err := archive.Create(filepath.Join(c.out, "answers.tar.gz"), archive.KindAnswers, pin, parserVersion)
+	if c.check && c.out != "" {
+		return errors.New("archive: --check writes nothing; drop --out")
+	}
+	inPath, ansPath := "", ""
+	if !c.check {
+		if err := os.MkdirAll(c.out, 0o755); err != nil {
+			return err
+		}
+		inPath, ansPath = filepath.Join(c.out, "inputs.tar.gz"), filepath.Join(c.out, "answers.tar.gz")
+	}
+	pin := pinOf(c.lock)
+	in, err := archive.Create(inPath, archive.KindInputs, pin, parserVersion)
+	if err != nil {
+		return err
+	}
+	ans, err := archive.Create(ansPath, archive.KindAnswers, pin, parserVersion)
 	if err != nil {
 		in.Abort()
 		return err
 	}
-	counts, err := build(c, co, &reference.Outputs{Answers: ans, Inputs: in})
+	for _, w := range []*archive.Writer{in, ans} {
+		for _, n := range archive.LicenseFiles {
+			if err == nil {
+				err = w.Put(n, lic[n])
+			}
+		}
+	}
+	var counts *Counts
+	if err == nil {
+		counts, err = build(c, co, &reference.Outputs{Answers: ans, Inputs: in})
+	}
 	if err == nil {
 		err = in.SetExtra("lib_files", libs)
 	}
@@ -392,13 +418,20 @@ func cmdArchive(args []string) error {
 		ans.Abort()
 		return err
 	}
+	inSize := in.Size()
 	ansSum, err := ans.Close()
 	if err != nil {
 		return err
 	}
+	logf(fmt.Sprintf("tar bytes: inputs %d, answers %d", inSize, ans.Size()))
 	fmt.Printf("inputs_sha256     = %q\nanswers_sha256    = %q\n", inSum, ansSum)
 	if inSum != c.lock.InputsSHA256 || ansSum != c.lock.AnswersSHA256 {
+		if c.check {
+			return errors.New("archive --check: the rebuilt archives differ from corpus.lock")
+		}
 		logf("archive: these differ from corpus.lock; a pin change PR records them there")
+	} else if c.check {
+		fmt.Println("archive --check: both archives match corpus.lock")
 	}
 	return nil
 }

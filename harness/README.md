@@ -11,6 +11,7 @@ harness fetch
 harness reference --out DIR [--filter GLOB]
 harness selfcheck [--out DIR] [--filter GLOB]
 harness archive --out DIR
+harness archive --check
 harness verify [--inputs FILE] [--answers FILE]
 ```
 
@@ -19,8 +20,8 @@ Every command first loads and validates `corpus.lock` and `harness.toml` (`--loc
 - `fetch` checks out the pin from `corpus.lock` into `$TS_CONFORMANCE_CACHE`, else `$XDG_CACHE_HOME/ts-conformance`, else `~/.cache/ts-conformance`: one directory per commit, each a depth-1, blobless fetch of exactly that commit with a sparse checkout of only the `.types` and `.errors.txt` baselines and the test-case directories of the pinned suites. For the `submodule` layout (v7.0.x) the test cases come from the `tsc/_submodules/TypeScript` gitlink commit, which is checked against `submodule_commit` in the lock; for the `promoted` layout (v7.1 and later) they are in the same checkout. A finished checkout is stamped and reused.
 - `reference` writes, per baseline variant, `DIR/types/<suite>/<variant>.jsonl` (one record per entry, DESIGN.md 2.3), `DIR/tests/<suite>/<variant>.json` (the test's files and the variant's options, what an adapter is sent) and `DIR/queries/<suite>/<variant>.jsonl` (the records without types), plus `DIR/counts.json`.
 - `selfcheck` builds the reference, reads every JSONL file back, and scores each record against its own type; the constant `any` row (DESIGN.md 4.4) is scored in the same pass. Every entry that would be sent to a checker must match exactly and normalised, and the counts must stay within the `selfcheck_*` limits in `corpus.lock`, which are tied to `typescript_commit`: moving the pin without re-measuring them fails to load. This checks the parser and the scorer only (DESIGN.md 4.4). Nothing is written unless `--out` is given.
-- `archive` builds `DIR/inputs.tar.gz` (`tests/` and `queries/`, no types) and `DIR/answers.tar.gz` (`types/`) in one pass and prints their sha256 for `corpus.lock`. Each is a gzip tar of regular files with fixed metadata in a fixed order, ending in `manifest.json` (pin, parser version, sha256 of every other file; the inputs manifest also lists the pin's lib files, the answers manifest the counts). The bytes are deterministic for one Go version.
-- `verify` hashes each archive and compares it with `inputs_sha256` / `answers_sha256` in `corpus.lock` first; only then does it read the archive (regular files, clean unique names, size caps) and check the manifest against it. A manifest never vouches for its own archive.
+- `archive` builds `DIR/inputs.tar.gz` (`tests/` and `queries/`, no types) and `DIR/answers.tar.gz` (`types/`) in one pass and prints their sha256 for `corpus.lock`. Each is a tar of regular files with fixed metadata in a fixed order, starting with TypeScript's `LICENSE.txt` and `ThirdPartyNoticeText.txt` from the pinned tree (Apache-2.0 section 4) and ending in `manifest.json` (pin, parser version, sha256 of every other file including the two license files; the inputs manifest also lists the pin's lib files, the answers manifest the counts). The sha256 is of the uncompressed tar, whose bytes depend only on the content; gzip is transport only and its bytes, which can change between Go releases, are never hashed. `archive --check` builds both in memory, writes nothing, and fails if either hash differs from `corpus.lock`; the `archives` CI job runs it after a fresh `harness fetch` (about 50 MB, under a minute).
+- `verify` stats each archive and refuses one over 64 MiB compressed, decompresses it into memory and refuses a tar over 512 MiB (about 148 MiB each at v7.0.2), then compares the tar's sha256 with `inputs_sha256` / `answers_sha256` in `corpus.lock` before parsing any tar header. Only then does it read the entries (regular files, clean names with no `..`, unique even with case folded, each body exactly its header size, size caps) and check the manifest against them. A manifest never vouches for its own archive.
 
 `--filter` restricts to baseline files matching a glob, for debugging; counts are then partial, and a filtered self-check never passes (it exits non-zero with "partial run").
 
@@ -37,7 +38,7 @@ Every command first loads and validates `corpus.lock` and `harness.toml` (`--loc
 
 ## Cache hardening
 
-Before any git call on a reused checkout the harness refuses a `.git/config` or `config.worktree` that sets filter or diff drivers, `include`/`includeIf`, command-valued `core.*` settings and similar keys, or an origin other than TypeScript's. `git status` runs with `--ignored`, so a file dropped under an ignored path is caught. git runs with no `GIT_*` variable from the caller's environment. A symlinked cache root is refused as such; group or other write on the root is refused, read is allowed (the corpus is public).
+Before any git call on a reused checkout the harness reads `.git/config` and `config.worktree` (with `--no-includes`) and refuses any key outside an allowlist of what `git init`, `harness fetch` and `git sparse-checkout` write (`core.repositoryformatversion`, `filemode`, `bare`, `logallrefupdates`, `ignorecase`, `precomposeunicode`, `symlinks`, `sparsecheckout`, `sparsecheckoutcone`, `remote.origin.url`/`fetch`/`promisor`/`partialclonefilter`, `extensions.partialclone`/`worktreeconfig`/`objectformat`), most with a fixed value (`core.bare=false`, the origin is TypeScript's). Anything else, such as `core.worktree`, a filter driver or `include.path`, is refused. `git status` runs with `--ignored`, so a file dropped under an ignored path is caught. git runs with no `GIT_*` variable from the caller's environment. A symlinked cache root is refused as such; group or other write on the root is refused, read is allowed (the corpus is public).
 
 ## Tier 1 parsing
 
@@ -45,6 +46,21 @@ Before any git call on a reused checkout the harness refuses a `.git/config` or 
 - Each `=== file ===` section is aligned line by line with the file's ECMAScript lines (the writer may insert one blank line before a chunk of source), which gives each entry its zero-based line.
 - Split and anchoring follow DESIGN.md 2.2: every ` : ` is tried, a split fits when its left side matches the source at a token boundary on the entry's line (line breaks removed), the longest fitting split wins and more than one fit is `ambiguous_split`; entries with the same line and text take candidates in order, with `ambiguous_anchor` and `unanchored` when the counts differ.
 - Entries with empty text are zero-width nodes from error recovery and are always `unanchored` (`empty_text` in the counts).
+
+## Runner (local mode)
+
+`internal/runner` drives one adapter over the protocol of DESIGN.md 3.2: it starts the adapter once (an argv list, never a shell, with only `PATH`, `HOME` and `LC_ALL=C` in its environment), writes one JSON request line per test variant and reads one reply line. Per test, from outside the adapter:
+
+- **timeout** (`timeout_seconds`): the adapter is its own process group and the whole group gets SIGKILL;
+- **memory** (`memory_bytes`): the group's resident set is sampled every 250 ms with `ps` and the group is killed past the cap (`oom`). This is an approximation for local runs; the enforced cap is the container's cgroup (slice 3b);
+- **stdout** (`stdout_bytes`, `stdout_line_bytes`): the harness counts bytes as it reads and stops at the caps (`output-limit`);
+- **stderr** (`stderr_bytes`): the first bytes per test are kept for the log, the rest is drained and dropped (drained concurrently, so a line written just before a reply may be filed under the next test).
+
+A reply must be one JSON object with exactly `test`, `status` and `results`, for the test asked, with an adapter status (`ok`, `crash`, `parse-error`, `unsupported-options`) and results only with `ok`; result ids follow the rules in `internal/score`. Anything else is `protocol-error`. After a limit, a protocol error or the adapter exiting (`crash`), the group is killed and the adapter restarted for the next test.
+
+Options are sent as JSON string values, as written in the test (`// @target: es5` is `"target": "es5"`); they never pass through a shell. Before sending, the runner checks option names (lower-case identifiers) and values (no NUL or line break, at most 4 KiB), and that every file, symlink and query path is absolute with no `..` segment, NUL or backslash.
+
+Local mode has no network, disk, process-count or filesystem isolation; its results are for debugging only (DESIGN.md 3.2). The container sandbox and the adapters come next.
 
 ## Packages
 
@@ -58,4 +74,5 @@ Before any git call on a reused checkout the harness refuses a `.git/config` or 
 | `internal/testcase` | decodes and splits test cases |
 | `internal/reference` | `.types` parsing, alignment, anchoring, JSONL |
 | `internal/normalise` | the normaliser of DESIGN.md 4.2, with its test tables |
+| `internal/runner` | the adapter protocol and per-test limits, local mode |
 | `internal/score` | coverage, exact, normalised, unambiguous-only and no-error-test metrics; result-id rules; constant `any` row |

@@ -2,17 +2,23 @@
 // (DESIGN.md 2.3): the inputs archive (tests/ and queries/, no types) and
 // the answers archive (types/).
 //
-// An archive is a gzip-compressed tar of regular files written in a fixed
-// order with fixed metadata, so the same reference always gives the same
-// bytes with the same Go version, followed by manifest.json, which lists the
-// sha256 of every other file. The trusted values are inputs_sha256 and
-// answers_sha256 in corpus.lock: Open hashes the archive and compares it
-// with the lock first, and only then checks the manifest against the
-// archive's contents, never the other way round.
+// An archive is a tar of regular files written in a fixed order with fixed
+// metadata, followed by manifest.json, which lists the sha256 of every other
+// file. Both archives carry TypeScript's LICENSE.txt and
+// ThirdPartyNoticeText.txt from the pinned tree (Apache-2.0 section 4).
+//
+// The trusted values are inputs_sha256 and answers_sha256 in corpus.lock,
+// and they are the sha256 of the uncompressed tar, whose bytes depend only
+// on the content. gzip is transport only: deflate output can change between
+// Go releases, so the compressed bytes are never hashed. Open decompresses
+// under a size cap, hashes the tar and compares it with the lock first, and
+// only then parses any header or checks the manifest, never the other way
+// round.
 package archive
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -20,10 +26,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"maps"
 	"os"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -34,18 +42,30 @@ const (
 )
 
 // FormatVersion changes when the archive layout changes.
-const FormatVersion = 1
+const FormatVersion = 2
 
 // ManifestName is the last file of every archive.
 const ManifestName = "manifest.json"
 
+// LicenseFiles are TypeScript's license and notice, copied from the pinned
+// tree into the root of both archives. Every archive must have them.
+var LicenseFiles = []string{"LICENSE.txt", "ThirdPartyNoticeText.txt"}
+
 // Size caps for reading an archive: a corrupt or hostile archive cannot make
-// the reader allocate or decompress without bound.
+// the reader allocate or decompress without bound. The compressed file is
+// stat'ed and refused over MaxCompressedBytes before it is read, and the
+// tar is refused as soon as it decompresses past MaxTarBytes. At v7.0.2 each
+// tar is about 148 MiB (about 10 MiB compressed), so the caps leave room for
+// corpus growth without letting a hostile file cost more than 512 MiB.
 const (
-	MaxFileBytes  = 64 << 20
-	MaxTotalBytes = 8 << 30
-	MaxFiles      = 1 << 20
+	MaxFileBytes       = 64 << 20
+	MaxTarBytes        = 512 << 20
+	MaxCompressedBytes = 64 << 20
+	MaxFiles           = 1 << 20
 )
+
+// The caps Decompress applies; tests lower them.
+var maxCompressed, maxTar int64 = MaxCompressedBytes, MaxTarBytes
 
 // Pin names the corpus an archive was built from.
 type Pin struct {
@@ -70,40 +90,58 @@ type Manifest struct {
 
 // Writer is a reference.Sink that writes one archive.
 type Writer struct {
-	f     *os.File
-	h     io.Writer
-	sum   func() []byte
-	gz    *gzip.Writer
+	f     *os.File // nil when only hashing
+	h     hash.Hash
+	gz    *gzip.Writer // nil when only hashing
 	tw    *tar.Writer
+	size  *countWriter
+	kind  string
 	m     Manifest
-	names map[string]bool
+	names map[string]string // fold key -> name
 }
 
-// Create starts an archive at path, which must not exist.
+type countWriter struct{ n int64 }
+
+func (c *countWriter) Write(b []byte) (int, error) { c.n += int64(len(b)); return len(b), nil }
+
+// Create starts an archive at path, which must not exist. With path "" the
+// archive is only hashed and nothing is written (`harness archive --check`).
 func Create(p, kind string, pin Pin, parserVersion string) (*Writer, error) {
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	h := sha256.New()
-	gz, _ := gzip.NewWriterLevel(io.MultiWriter(f, h), gzip.BestCompression)
-	// No name or time in the gzip header: the bytes depend only on content.
-	return &Writer{f: f, h: h, sum: func() []byte { return h.Sum(nil) }, gz: gz, tw: tar.NewWriter(gz),
+	w := &Writer{h: sha256.New(), size: &countWriter{}, kind: kind,
 		m:     Manifest{Kind: kind, FormatVersion: FormatVersion, Pin: pin, ParserVersion: parserVersion, Files: map[string]string{}},
-		names: map[string]bool{}}, nil
+		names: map[string]string{}}
+	tarOut := io.MultiWriter(w.h, w.size)
+	if p != "" {
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return nil, err
+		}
+		w.f = f
+		// No name or time in the gzip header. The compressed bytes are
+		// not hashed; only the tar is (package comment).
+		w.gz, _ = gzip.NewWriterLevel(f, gzip.BestCompression)
+		tarOut = io.MultiWriter(tarOut, w.gz)
+	}
+	w.tw = tar.NewWriter(tarOut)
+	return w, nil
 }
+
+// foldKey is the name with case folded, so names that differ only in case
+// (tests/A and tests/a), which collide on case-insensitive file systems,
+// are refused.
+func foldKey(name string) string { return strings.ToLower(strings.ToUpper(name)) }
 
 func (w *Writer) Put(name string, data []byte) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
-	if name == ManifestName || w.names[name] {
-		return fmt.Errorf("archive: duplicate file %s", name)
+	if name == ManifestName || w.names[foldKey(name)] != "" {
+		return fmt.Errorf("archive: duplicate file %s (or one differing only in case)", name)
 	}
 	if len(data) > MaxFileBytes {
 		return fmt.Errorf("archive: %s is %d bytes, over the %d cap", name, len(data), MaxFileBytes)
 	}
-	w.names[name] = true
+	w.names[foldKey(name)] = name
 	s := sha256.Sum256(data)
 	w.m.Files[name] = hex.EncodeToString(s[:])
 	return w.put(name, data)
@@ -131,36 +169,63 @@ func (w *Writer) SetExtra(key string, v any) error {
 	return nil
 }
 
-// Close writes the manifest, finishes the archive and returns its sha256.
+// Close writes the manifest, finishes the archive and returns the sha256 of
+// the uncompressed tar, the value corpus.lock records.
 func (w *Writer) Close() (string, error) {
-	b, err := json.MarshalIndent(&w.m, "", " ")
+	var err error
+	for _, n := range LicenseFiles {
+		if _, ok := w.m.Files[n]; !ok && err == nil {
+			err = fmt.Errorf("archive: %s missing (TypeScript's license must ship with the archive)", n)
+		}
+	}
 	if err == nil {
-		err = w.put(ManifestName, append(b, '\n'))
+		var b []byte
+		b, err = json.MarshalIndent(&w.m, "", " ")
+		if err == nil {
+			err = w.put(ManifestName, append(b, '\n'))
+		}
 	}
 	if err == nil {
 		err = w.tw.Close()
 	}
-	if err == nil {
+	if err == nil && w.size.n > MaxTarBytes {
+		err = fmt.Errorf("archive: tar is %d bytes, over the %d reader cap; raise MaxTarBytes with a reason", w.size.n, MaxTarBytes)
+	}
+	if err == nil && w.gz != nil {
 		err = w.gz.Close()
 	}
-	if cerr := w.f.Close(); err == nil {
-		err = cerr
+	if w.f != nil {
+		if cerr := w.f.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			if fi, serr := os.Stat(w.f.Name()); serr != nil || fi.Size() > MaxCompressedBytes {
+				err = fmt.Errorf("archive: %s over the %d compressed cap (%v)", w.f.Name(), MaxCompressedBytes, serr)
+			}
+		}
+		if err != nil {
+			os.Remove(w.f.Name())
+		}
 	}
 	if err != nil {
-		os.Remove(w.f.Name())
 		return "", err
 	}
-	return hex.EncodeToString(w.sum()), nil
+	return hex.EncodeToString(w.h.Sum(nil)), nil
 }
+
+// Size is the number of tar bytes written so far.
+func (w *Writer) Size() int64 { return w.size.n }
 
 // Abort removes a partly written archive.
 func (w *Writer) Abort() {
-	w.f.Close()
-	os.Remove(w.f.Name())
+	if w.f != nil {
+		w.f.Close()
+		os.Remove(w.f.Name())
+	}
 }
 
 func checkName(name string) error {
-	if name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\x00\\") || path.Clean(name) != name || name == "." || strings.HasPrefix(name, "../") {
+	if name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\x00\\") || path.Clean(name) != name || name == "." || name == ".." || strings.HasPrefix(name, "../") {
 		return fmt.Errorf("archive: bad file name %q", name)
 	}
 	return nil
@@ -173,40 +238,29 @@ type Archive struct {
 	SHA256   string
 }
 
-// HashFile returns the sha256 of a file's bytes as stored.
-func HashFile(p string) (string, error) {
-	f, err := os.Open(p)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// Open reads the archive at p and checks it, in this order: its sha256
-// against want (the value from corpus.lock; empty is refused), then every
-// entry (regular files with clean, unique names, within the size caps),
-// then the manifest against the archive (same kind and pin, and exactly the
-// files and hashes found). The whole compressed file is read once into
-// memory, so the bytes hashed are the bytes parsed.
+// Open reads the archive at p and checks it, in this order: the compressed
+// file's size (stat'ed before reading) against MaxCompressedBytes; the
+// whole gzip stream decompressed into memory, refused past MaxTarBytes;
+// the sha256 of that tar against want (the value from corpus.lock; empty is
+// refused); and only then every entry (regular files with clean names,
+// unique even when case is folded, within the size caps, each read in full)
+// and the manifest against the archive (same kind and pin, exactly the
+// files and hashes found, both license files present). No header is parsed
+// before the hash matches, and the bytes hashed are the bytes parsed.
 func Open(p, kind, want string, pin Pin) (*Archive, error) {
 	if want == "" {
 		return nil, fmt.Errorf("%s: corpus.lock has no %s_sha256; build the archives and record their hashes first", p, kind)
 	}
-	raw, err := os.ReadFile(p)
+	tb, err := Decompress(p)
 	if err != nil {
 		return nil, err
 	}
-	s := sha256.Sum256(raw)
+	s := sha256.Sum256(tb)
 	got := hex.EncodeToString(s[:])
 	if got != want {
-		return nil, fmt.Errorf("%s: sha256 %s, corpus.lock %s_sha256 is %s", p, got, kind, want)
+		return nil, fmt.Errorf("%s: tar sha256 %s, corpus.lock %s_sha256 is %s", p, got, kind, want)
 	}
-	a, err := read(raw)
+	a, err := read(tb)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
@@ -217,14 +271,49 @@ func Open(p, kind, want string, pin Pin) (*Archive, error) {
 	return a, nil
 }
 
-func read(raw []byte) (*Archive, error) {
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
+// Decompress returns the tar inside the gzip file at p, within the caps. It
+// parses no tar header. Exactly one gzip member is allowed, with nothing
+// after it.
+func Decompress(p string) ([]byte, error) {
+	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", p)
+	}
+	if fi.Size() > maxCompressed {
+		return nil, fmt.Errorf("%s: %d bytes, over the %d compressed cap", p, fi.Size(), maxCompressed)
+	}
+	br := bufio.NewReader(io.LimitReader(f, maxCompressed+1))
+	gz, err := gzip.NewReader(br)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
 	gz.Multistream(false)
-	tr := tar.NewReader(gz)
+	tb, err := io.ReadAll(io.LimitReader(gz, maxTar+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if int64(len(tb)) > maxTar {
+		return nil, fmt.Errorf("%s: decompresses past the %d tar cap", p, maxTar)
+	}
+	if _, err := br.ReadByte(); err != io.EOF {
+		return nil, fmt.Errorf("%s: data after the gzip stream", p)
+	}
+	return tb, nil
+}
+
+func read(tb []byte) (*Archive, error) {
+	r := bytes.NewReader(tb)
+	tr := tar.NewReader(r)
 	a := &Archive{Files: map[string][]byte{}}
+	folded := map[string]string{}
 	var total int64
 	var manifest []byte
 	for {
@@ -247,15 +336,16 @@ func read(raw []byte) (*Archive, error) {
 		if hdr.Size < 0 || hdr.Size > MaxFileBytes {
 			return nil, fmt.Errorf("%s: size %d over the cap", hdr.Name, hdr.Size)
 		}
-		if total += hdr.Size; total > MaxTotalBytes || len(a.Files) >= MaxFiles {
+		if total += hdr.Size; total > MaxTarBytes || len(a.Files) >= MaxFiles {
 			return nil, errors.New("archive over the size or file-count cap")
 		}
-		if _, dup := a.Files[hdr.Name]; dup {
-			return nil, fmt.Errorf("duplicate file %s", hdr.Name)
+		if prev, dup := folded[foldKey(hdr.Name)]; dup {
+			return nil, fmt.Errorf("duplicate file %s (as %s; names may not differ only in case)", hdr.Name, prev)
 		}
-		b, err := io.ReadAll(io.LimitReader(tr, hdr.Size))
-		if err != nil {
-			return nil, err
+		folded[foldKey(hdr.Name)] = hdr.Name
+		b := make([]byte, hdr.Size)
+		if _, err := io.ReadFull(tr, b); err != nil {
+			return nil, fmt.Errorf("%s: read %v, header says %d bytes", hdr.Name, err, hdr.Size)
 		}
 		if hdr.Name == ManifestName {
 			manifest = b
@@ -264,11 +354,8 @@ func read(raw []byte) (*Archive, error) {
 		a.Files[hdr.Name] = b
 	}
 	// Only zero padding may follow the end of the tar stream.
-	rest, err := io.ReadAll(io.LimitReader(gz, 1<<20+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) > 1<<20 || bytes.ContainsFunc(rest, func(r rune) bool { return r != 0 }) {
+	rest, _ := io.ReadAll(r)
+	if bytes.ContainsFunc(rest, func(r rune) bool { return r != 0 }) {
 		return nil, errors.New("data after the end of the tar stream")
 	}
 	if manifest == nil {
@@ -308,9 +395,14 @@ func (a *Archive) check(kind string, pin Pin) error {
 			}
 		}
 	}
+	for _, n := range LicenseFiles {
+		if _, ok := a.Files[n]; !ok {
+			return fmt.Errorf("no %s (TypeScript's license must ship with the archive)", n)
+		}
+	}
 	prefixes := map[string][]string{KindInputs: {"tests/", "queries/"}, KindAnswers: {"types/"}}[kind]
 	for n := range a.Files {
-		ok := false
+		ok := slices.Contains(LicenseFiles, n)
 		for _, p := range prefixes {
 			ok = ok || strings.HasPrefix(n, p)
 		}
