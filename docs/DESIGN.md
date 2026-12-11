@@ -27,9 +27,13 @@ The reference is TypeScript 7 (the Go compiler, "tsgo"), which now lives in `mic
 Parsing has two known weak points, both measured and reported rather than hidden:
 
 - *Splitting.* tsgo baselines have no underline line, and both the expression and the type can contain ` : `. The harness tries each ` : ` split point and keeps the one whose left side equals the source text starting at some column of the entry's line (line breaks removed, as the walker does). If more than one split fits, the entry is marked ambiguous.
-- *Anchoring.* An entry has a line but no column. The harness locates it by `(file, line, expression text, nth occurrence)`. Entries whose text occurs more than once on the line with different types are marked ambiguous.
+- *Anchoring.* An entry has a line but no column. The harness, not the adapter, turns every entry into an exact span before any adapter sees it, by this rule:
+  1. Take the source of the entry's file from the start of the entry's line, with line breaks removed (as the walker does), keeping a map back to byte offsets in the original file.
+  2. List every column on that line where this text starts with the entry's expression text. Each candidate gives a span `start..end` in the original file.
+  3. Entries on the same line with the same text are matched to candidates in order: the walker visits nodes in source order (pre-order), so the nth such entry takes the nth candidate.
+  4. If the number of candidates equals the number of such entries, the entries are anchored. If it differs, the entries are still anchored by rule 3 as far as candidates go and flagged `ambiguous_anchor`; any left without a candidate are flagged `unanchored`.
 
-Ambiguous entries stay in the denominator. They are scored by the harness's best guess and counted in the report so readers can see how large the effect is.
+Unanchored entries are not sent to any adapter and count as no answer for every checker alike. Ambiguous and unanchored entries stay in the denominator, are counted in the report, and are left out of the unambiguous-only metrics (4.1) so readers can see how large the effect is.
 
 **Tier 2, span dump (M1 stretch, required for M2).** A small Go file, kept in this repository and copied into a checkout of the pinned commit before building, runs the same walker (`DoTypeAndSymbolBaseline`'s node selection and printing) but writes JSON lines with exact spans:
 
@@ -63,17 +67,17 @@ Each record:
 | `kind` | Node kind (tier 2 only) |
 | `text` | Expression text as in the baseline |
 | `type` | Type string as printed by tsgo |
-| `flags` | `ambiguous_split`, `ambiguous_anchor`, `in_error_test` |
+| `flags` | `ambiguous_split`, `ambiguous_anchor`, `unanchored`, `in_error_test` |
 
-The reference is published as a release asset of this repository, one archive per pin.
+The reference is published as a release asset of this repository, one archive per pin, in two parts: an *inputs* archive (`tests/` plus the query list: ids, files, spans, expression text, no types) and an *answers* archive (`types/`). Only the trusted aggregate job ever handles the answers archive (5.2).
 
-The trusted value is `reference_sha256` in `corpus.lock` (2.5), which only changes through a reviewed pull request. Consumers hash the downloaded archive and compare it with that value; `manifest.json` inside the archive is then checked against the archive, never the other way round. A manifest cannot vouch for the archive it ships in.
+The trusted values are `inputs_sha256` and `answers_sha256` in `corpus.lock` (2.5), which only change through a reviewed pull request. Consumers hash each downloaded archive and compare it with its value; the `manifest.json` inside each archive is then checked against the archive, never the other way round. A manifest cannot vouch for the archive it ships in.
 
 ### 2.4 Sharing with ez-checker
 
 ez-checker issue #50 moves ez-checker's own oracle from tsc 6 to tsgo baselines. Both projects need the same thing: a parsed, pinned set of tsgo types. The plan is that ts-conformance produces it and ez-checker consumes it:
 
-- ez-checker's oracle reads `reference/<pin>/types/**.jsonl` instead of parsing `.types` files, and records the pin and the same `reference_sha256` value as ts-conformance's `corpus.lock` in its `oracle/baseline.lock`, so both projects trust one committed hash.
+- ez-checker's oracle reads `reference/<pin>/types/**.jsonl` instead of parsing `.types` files, and records the pin and the same `answers_sha256` (and `inputs_sha256`, if it reads the inputs) as ts-conformance's `corpus.lock` in its `oracle/baseline.lock`, so both projects trust one committed hash.
 - The split and anchoring rules live in one place (this repository), so a parser fix benefits both and the two projects cannot drift apart on what "the reference" is.
 - ez-checker keeps its own ratchet and floors. ts-conformance publishes numbers; it does not gate anyone's CI.
 - During the transition ez-checker can report tsc 6 and tsgo numbers side by side, as issue #50 asks. The list of tsc 6 vs tsgo differences comes from TypeScript's own `submoduleAccepted.txt` and from the tsc 6 reference row (section 4.4).
@@ -89,7 +93,8 @@ typescript_tag    = "v7.1.x"   # a release tag, never a branch
 typescript_commit = "<40-hex>"
 layout            = "promoted"  # or "submodule" for v7.0.x, see CHECKERS.md
 suites            = ["compiler", "conformance"]
-reference_sha256  = "<sha256 of the reference archive>"
+inputs_sha256     = "<sha256 of the inputs archive>"   # tests and queries, no types
+answers_sha256    = "<sha256 of the answers archive>"  # types; trusted job only
 ```
 
 Rules:
@@ -116,15 +121,20 @@ adapters/<checker>/
 ```toml
 name        = "example-checker"
 repository  = "https://github.com/owner/example-checker"
-track       = "release"            # or "default-branch"
-toolchain   = "rust 1.89"          # informational; CI image installs it
+toolchain   = { name = "rust", version = "1.89.0", url = "https://...", sha256 = "<64-hex>" }
 build       = "cargo build --release -j 4"
 run         = "target/release/example-checker-adapter"
 lib         = "typescript"         # or "own" if it ships its own lib definitions
-per_test_timeout_s = 30
-memory_limit_gb    = 4
 maintainers = ["@handle"]          # people who reviewed the adapter
+# exceptions = { ... }             # only at the checker maintainers' request, with a link to it
 ```
+
+Limits and the ref policy are harness-wide, in `harness.toml`, and the same for every checker:
+
+- per-test timeout 30 s, memory 4 GB, adapter disk 1 GB, stdout 64 MB per test and 1 MB per JSON line, stderr 1 MB per test (the rest is dropped);
+- ref policy: the checker's latest tagged release; a checker with no releases is tracked at its default-branch HEAD at run time. The resolved commit is always recorded.
+
+An adapter may override a limit or the ref policy only when that checker's own maintainers ask for it. The exception, with a link to the request, is listed on the checker's page.
 
 ### 3.2 Protocol
 
@@ -134,14 +144,15 @@ The harness starts the adapter once and sends one request per test variant, as o
 {
   "test": "compiler/foo(strict=true)",
   "options": {"strict": true, "target": "es2015", "jsx": null, "module": null, "noLib": false, "lib": ["es5"]},
-  "files": [{"name": "foo.ts", "text": "..."}, {"name": "lib.es5.d.ts", "path": "lib/lib.es5.d.ts"}],
-  "queries": [{"id": "...", "file": "foo.ts", "start": 120, "end": 131, "line": 7, "text": "foo([{a:0}])"}]
+  "files": [{"name": "/foo.ts", "text": "..."}, {"name": "/lib/lib.es5.d.ts", "lib": true}],
+  "queries": [{"id": "...", "file": "/foo.ts", "start": 120, "end": 131, "line": 7, "text": "foo([{a:0}])"}]
 }
 ```
 
-- `files` are the test's own files as written in the test case after directive extraction, not text reconstructed from the baseline. Lib files are given by path to the copies at the pinned commit.
+- `files` are the test's own files as written in the test case after directive extraction, not text reconstructed from the baseline. Lib files are marked `lib` and are mounted read-only from the pinned commit.
+- File names are virtual POSIX paths rooted at `/` of the test's own project. Test cases may name files absolutely (209 tests use `// @filename: /node_modules/...`); relative names are made absolute under `/`. The harness rejects any name with a `..` segment, a NUL byte or a backslash, and skips that test as `invalid-path` (counted). An adapter that needs real files maps `/` to its empty working directory and never writes outside it.
 - `options` are the compiler options from the test's `// @option` comments for this variant.
-- `queries` are the reference entries for the test. The adapter does not need its own walker; it finds the node with exactly that span (or, if spans are absent, that line and text) and reports its type.
+- `queries` are the reference entries for the test, each with an exact span computed by the harness (2.2). The adapter does not need its own walker or any matching rule; it finds the node with exactly that span and reports its type. Queries never contain the reference type.
 
 The adapter replies with one JSON line:
 
@@ -150,25 +161,32 @@ The adapter replies with one JSON line:
  "results": [{"id": "...", "type": "string"}, {"id": "...", "type": null, "reason": "unsupported"}]}
 ```
 
-- `type: null` means the checker has no answer for that node. `reason` is free text (`unsupported`, `no-node`, `unknown`) and is shown in drill-downs.
+- `type: null` means the checker declined: it has no answer for that node. `reason` is free text (`unsupported`, `no-node`, `unknown`) and is shown in drill-downs.
+- Result ids: an id that was queried but is missing from the reply counts as declined with reason `missing`. A reply that repeats an id, or contains an id that was not queried for this test, is a protocol error: the whole test is scored as no answers with status `protocol-error`.
 - An adapter declares in `adapter.toml` any placeholder strings its checker prints when it does not know a type (for example `unknown` used as "gave up"). The harness treats those as `null` for coverage. A placeholder that is also a real answer for some expressions must not be declared; the checker's results then count as given.
-- `status` other than `ok` (`crash`, `parse-error`, `unsupported-options`) means no results for that test.
+- `status` other than `ok` (`crash`, `parse-error`, `unsupported-options`) means no results for that test. The harness adds its own statuses: `timeout`, `oom`, `output-limit`, `disk-limit`, `protocol-error`, `invalid-path`.
 - If the adapter exceeds a limit, the harness kills it, scores the test as no answers, records the reason (`timeout`, `oom`, `output-limit`, `disk-limit`), and restarts the adapter for the next test.
 
-Limits are enforced from outside the adapter; an adapter's own settings are never trusted for this:
+Limits are enforced from outside the adapter; an adapter's own settings are never trusted for this. On the Linux CI runners the adapter runs in a container started by the harness, which gives each limit a named mechanism:
 
-- the adapter runs in its own process group, and a timeout kills the whole group, not only the direct child;
-- memory is capped at the OS level (cgroup on Linux runners), not by the adapter;
-- stdout is capped in total bytes per test and in length per JSON line; anything over the cap is discarded and scored as `output-limit`;
-- the adapter's working directory has a disk quota, and it gets no network access during the run.
+- **What it can see.** The container's filesystem is read-only. Mounted are the adapter and checker build (read-only), the pinned lib files (read-only), and an empty working directory. The reference answers are never mounted, and the answers archive is not on the checker runner at all (5.2). The adapter learns about a test only from its request.
+- **Network.** `docker run --network none`: no network interfaces except loopback. (Running without Docker, the equivalent is `unshare --net` around the adapter.)
+- **Kill.** The container is its own cgroup v2 group. On timeout the harness kills the whole cgroup (`docker kill`, which uses the cgroup; `cgroup.kill` when run without Docker), so processes that `setsid` or double-fork out of the process group die too. `--pids-limit 512` caps process count.
+- **Memory.** `--memory 4g --memory-swap 4g` (cgroup `memory.max`). An OOM kill is scored as `oom`.
+- **Disk.** The working directory is a size-limited tmpfs (`--tmpfs /work:size=1g`); writing past it fails inside the adapter and the test is scored as `disk-limit`.
+- **Output.** The harness reads stdout itself and stops at the byte and line-length caps (`output-limit`); stderr is kept up to its cap for the log and otherwise discarded.
+- **Privileges.** Non-root user, `--cap-drop ALL`, `--security-opt no-new-privileges`.
 
-Offsets are UTF-8 byte offsets into the file text as sent. TypeScript uses UTF-16 internally; the harness converts, so adapters never see UTF-16.
+Local runs on machines without Docker apply the timeout and output caps only, and the result says so; they are for debugging, not publication.
+
+Offsets in the protocol are UTF-8 byte offsets into the file text as sent. tsgo itself appears to use UTF-8 byte offsets internally (UTF-16 is what tsc 6 and LSP use); to verify against the pinned source in M1. Either way the harness converts, so adapters only ever see UTF-8 byte offsets.
 
 ### 3.3 Trust boundary
 
 Adapters and the checkers they build are third-party code. ts-conformance runs them, but does not trust them or anything they produce:
 
-- they run only in checker jobs, which have no secrets and `permissions: contents: read` (5.2);
+- they run only in checker jobs, which have no secrets, `permissions: contents: read`, and no copy of the reference answers (5.2);
+- at run time they are sandboxed as in 3.2: no network, no view of anything but their request, the lib files and an empty working directory;
 - their output is data that the publish job validates and the site escapes (5.2, 6);
 - they share no caches with the harness or the publish job.
 
@@ -176,7 +194,7 @@ This applies equally to ez-checker's adapter.
 
 ### 3.4 Fairness rules for adapters
 
-- Every adapter gets the same inputs, the same options, the same limits, and the same scoring.
+- Every adapter gets the same inputs, the same options, the same limits, the same ref policy and the same scoring (exceptions only at a checker's own maintainers' request, 3.1).
 - Adapters may only translate. They may not rewrite a checker's type output toward tsgo's beyond what the shared normaliser (4.2) does for everyone. A printer that maps a checker's internal representation to TypeScript syntax is allowed when the checker has no printer of its own; its rules are listed in the adapter README.
 - Checker maintainers are invited to review or write their adapter, and listed in `adapter.toml` when they do. Maintainers can ask for their checker to be removed.
 - A checker that pins a different TypeScript version than ts-conformance is still scored against ts-conformance's pin; the site shows both versions next to the result.
@@ -196,20 +214,48 @@ For a checker and a pin, let **N** be the number of reference entries in scope. 
 Also reported, but not headline metrics:
 
 - **Wrong**: covered minus normalised match. A confident, different answer.
-- **Precision**: normalised match / covered. How often an answer is right when one is given. Shown so a checker that answers few expressions correctly is not hidden by low coverage, and one that answers everything is not flattered by high coverage.
-- Counts of tests by status: `ok`, `crash`, `parse-error`, `unsupported-options`, `timeout`, `oom`.
-- Counts of ambiguous reference entries (tier 1 only).
+- **Precision**: normalised match / covered. How often an answer is right when one is given. Shown so a checker that answers few expressions correctly is not hidden by low coverage, and one that answers everything is not flattered by high coverage. Undefined (shown as "n/a") when coverage is 0. Always shown next to the count of declined entries (`null` answers, including `missing`).
+- Counts of tests by status: `ok`, `crash`, `parse-error`, `unsupported-options`, `timeout`, `oom`, `output-limit`, `disk-limit`, `protocol-error`, `invalid-path`.
+- Counts of ambiguous and unanchored reference entries (tier 1 only).
+- **Matches on `any`, `unknown` and `never` reference types**, as a separate count. A checker that falls back to `any` when it gives up would otherwise collect matches wherever tsgo also prints `any` (common in tests with errors).
+- **Error tests.** Entries from tests that have an error baseline (`in_error_test`) are scored like any other, and every metric is also shown with them left out. In those tests tsgo's types reflect error recovery, and `any` is printed differently (CHECKERS.md).
 - **Unambiguous-only metrics.** Next to every headline number, the same metric with ambiguous entries removed from numerator and denominator. The tier 1 best-guess parser is written by the ez-checker maintainer; showing both numbers lets readers check that its guesses favour no checker. When tier 2 lands the two numbers become identical.
 
 ### 4.2 The normaliser
 
 One normaliser, versioned (`normaliser_version` in every result), applied identically to tsgo's string and the checker's string. Each rule is listed on the site with the number of entries it turned from mismatch into match, per checker, so readers can see what it forgives.
 
+The normaliser works on tokens, not characters. It first tokenises the type string: string literals (`'...'`, `"..."`, with escapes), template literal types (`` `...${...}...` ``, with nested types inside `${}` tokenised recursively), numeric literals, identifiers and keywords, and punctuation. Text inside string literals and the literal parts of template literals is never changed by any rule.
+
 Initial rules:
 
-1. Collapse runs of whitespace to one space; trim.
-2. Sort the members of a union or intersection, recursively, with bracket-aware splitting so `(A | B)[]` and `Promise<A | B>` are handled. Rationale: member order depends on type creation order, which differs between implementations without changing the type.
-3. Treat `;` and `,` as the same separator inside object type literals, and drop a trailing one.
+1. Collapse runs of whitespace between tokens to one space; trim. Whitespace inside string and template literals is kept.
+2. Sort the members of a union or intersection, recursively, using the grammar below. Rationale: member order depends on type creation order, which differs between implementations without changing the type.
+3. Treat `;` and `,` as the same separator between members of an object type literal (tokens, not literal text), and drop a trailing one.
+
+Union and intersection grammar for rule 2. A *type position* is one of: the whole string; the inside of `(...)`, `[...]`, `<...>`, or a `{...}` member's type; a function or constructor type's return type after `=>`; each of the four parts of a conditional type `C extends E ? T : F`; a type after `keyof`, `typeof`, `readonly`, `infer`. Within a type position, `|` at bracket depth 0 splits union members and `&` splits intersection members inside each union member (`&` binds tighter). A return type after `=>` extends to the end of the enclosing type position, so `|` after `=>` belongs to the return type, as in TypeScript's grammar. A leading `|` or `&` is dropped. Members are sorted by their own normalised text, bytewise.
+
+Test cases that ship with the normaliser (left and right must normalise to the same string):
+
+| Left | Right | Why |
+| --- | --- | --- |
+| `A \| B` | `B \| A` | top-level union |
+| `() => A \| B` | `() => B \| A` | union inside the return type |
+| `(() => A) \| B` | `B \| (() => A)` | union of a function type and `B` |
+| `(A \| B)[]` | `(B \| A)[]` | union inside parentheses |
+| `Promise<A \| B>` | `Promise<B \| A>` | union in a type argument |
+| `T extends U ? A \| B : C` | `T extends U ? B \| A : C` | union in a conditional branch |
+| `A & B \| C` | `C \| B & A` | intersection inside a union member |
+| `"a \| b" \| C` | `C \| "a \| b"` | `\|` inside a string literal is not a separator |
+| `{ a: string; b: number; }` | `{ a: string, b: number }` | rule 3 |
+
+and must stay different:
+
+| Left | Right | Why |
+| --- | --- | --- |
+| `() => A \| B` | `(() => A) \| B` | different types |
+| `"a  b"` | `"a b"` | whitespace inside a string literal |
+| `{ a: "x;" }` | `{ a: "x," }` | separators inside a string literal |
 
 Rules the normaliser deliberately does **not** apply: literal widening (`1` vs `number`), `Array<T>` vs `T[]`, alias expansion vs alias name, `readonly`, optional property `?` vs `| undefined`. These are real differences in what the checker computed or chose to display, and belong in the mismatch breakdowns, not in a rewrite.
 
@@ -223,10 +269,11 @@ Adding a rule needs a pull request with examples and the change it makes to ever
 
 ### 4.4 Reference rows
 
-Two rows are scored like checkers but shown apart from them:
+Three rows are scored like checkers but shown apart from them:
 
-- **tsgo self-check**: tsgo run through the same protocol as every checker. The adapter is the tier 2 dumper: it receives the files and options the harness sends, compiles them with the pinned tsgo, and answers the queries. Must be 100% on every metric; anything less fails the run as a harness bug. This checks the whole path (test extraction, options, anchoring, protocol, scoring). Until tier 2 exists, the tier 1 self-check only compares parsed baselines with themselves, so it checks the parser and the scorer and nothing else; the site says so.
+- **tsgo self-check**: tsgo run through the same protocol as every checker. The adapter is the tier 2 dumper: it receives the files and options the harness sends, compiles them with the pinned tsgo, and answers the queries. Must be 100% on every metric. Anything less fails the whole run as a harness bug: nothing is published that week, and the previous week's results stay up. This checks the whole path (test extraction, options, anchoring, protocol, scoring). Until tier 2 exists, the tier 1 self-check only compares parsed baselines with themselves, so it checks the parser and the scorer and nothing else; the site says so.
 - **tsc 6**: TypeScript 6.0's harness run on the same corpus. Shows how much TypeScript itself changed between 6 and 7, which is a useful floor for reading every other row.
+- **Constant `any`**: a built-in adapter that answers `any` to every query. Its scores are the floor any checker gets for free by never giving up, and the line every other row should be read against.
 
 ### 4.5 Breakdowns (M4)
 
@@ -254,27 +301,31 @@ The harness language is chosen in M1. Requirements: no runtime beyond what GitHu
 ### 5.2 Weekly run (GitHub Actions)
 
 - Trigger: cron, Mondays 04:00 UTC, plus manual dispatch. Pull requests that touch the harness run a reduced corpus (a fixed sample of tests) for every adapter, so breakage shows up before the weekly run.
-- Job 1, reference: download the reference archive for the pinned corpus from this repository's releases and verify it against `reference_sha256` in `corpus.lock`. Building the reference is a separate, manual workflow run only when the pin changes.
-- Job 2, one job per checker (matrix, `fail-fast: false`): resolve the checker ref (latest release or default-branch HEAD, per `adapter.toml`), record the commit, install the toolchain, build, run the adapter over the corpus with the limits in 3.2, write results as a job artifact.
-- Job 3, aggregate and publish: score every checker's results, compare with the previous week, publish.
+- Job 1, one job per checker (matrix, `fail-fast: false`): download the *inputs* archive only and verify it against `inputs_sha256` in `corpus.lock`; resolve the checker ref by the harness-wide policy (3.1) and record the commit; download the toolchain and check it against the pinned sha256 in `adapter.toml` before using it (a mismatch fails the job); build; run the adapter over the corpus in the sandbox of 3.2; upload exactly one artifact, `answers-<checker>`, holding `answers.jsonl.gz` (id, type or null, reason, per-test status) and `build.json` (resolved commit, toolchain versions and installer hashes).
+- Job 2, aggregate and publish: download the *answers* archive and verify it against `answers_sha256` in `corpus.lock`; validate every checker artifact; score; compare with the previous week; write `summary.json` and `entries.tsv.gz`; publish. Building the reference archives is a separate, manual workflow run only when the pin changes.
+
+Scoring happens only in the aggregate job, so the checker runner never holds the answers.
 
 Trust boundary in CI (see 3.3):
 
-- **Checker jobs** run third-party code. They get no secrets, the workflow sets `permissions: contents: read` for them, and their only output is an uploaded artifact.
+- **Checker jobs** run third-party code. They get no secrets, the workflow sets `permissions: contents: read` for them, they never receive the answers archive, and their only output is one uploaded artifact.
 - **Only the publish job writes**: to the `data` branch, to GitHub Pages and to releases. It never runs adapter or checker code.
-- **Results are untrusted data.** The publish job treats every `summary.json` and `entries.tsv.gz` as hostile input: it checks them against a schema, caps their size (compressed and uncompressed) and line count, rejects unknown fields, and never executes, imports or evaluates anything from them. An artifact that fails validation is dropped and the checker is marked stale.
+- **Results are untrusted data.** The publish job treats every checker artifact (`answers.jsonl.gz`, `build.json`) as hostile input: it checks them against a schema, caps their size (compressed and uncompressed) and line count, rejects unknown fields, and never executes, imports or evaluates anything from them. It accepts exactly one artifact per checker job, named `answers-<checker>` for a checker in the matrix; a missing artifact, a second artifact, or a name that clashes with another job's or matches no checker is rejected. A rejected artifact leaves that checker stale. `summary.json` and `entries.tsv.gz` are then produced by the publish job itself.
 - **No shared caches.** Checker jobs and the harness or publish job never share `actions/cache` keys. A checker job may cache its own build under a key prefixed with its name; the publish job restores no cache that any checker job can write.
 - **Pull requests** run with `pull_request`, never `pull_request_target`, so code from a pull request never runs with the base repository's token or secrets.
+- **Third-party Actions** are pinned by full commit SHA, not by tag.
 
 A checker whose build fails keeps last week's numbers on the site, marked stale with the failure log linked. One checker failing never blocks the others.
 
 Archived checkers (stc) are run once at their final commit through manual dispatch and kept as historical rows.
 
+If the tsgo self-check is below 100%, the whole run fails and nothing is published (4.4).
+
 ### 5.3 Outputs
 
 Per run, per checker:
 
-- `results/<date>/<checker>/summary.json`: metrics, counts, pin, checker commit, adapter commit, harness and normaliser versions, the exact toolchain versions used for the third-party build (for example `rustc`, `zig`, `go`, `node`) with the URL and sha256 of each installer or archive, and the run URL.
+- `results/<date>/<checker>/summary.json` (written by the publish job): metrics, counts, pin, checker commit, adapter commit, harness and normaliser versions, the exact toolchain versions used for the third-party build (for example `rustc`, `zig`, `go`, `node`) with the URL and sha256 of each installer or archive, and the run URL.
 - `results/<date>/<checker>/entries.tsv.gz`: one line per entry: id, outcome (`exact`, `normalised`, `wrong`, `null`), checker type. Attached to the run as an artifact and to a weekly release; not committed (size).
 
 Summaries are committed to a `data` branch, which is the history. Nothing in the history is rewritten; a correction is a new commit with a note.
@@ -287,17 +338,25 @@ Every result page shows the command that reproduces it:
 harness run --pin <pin> --adapter <name> --checker-ref <commit> [--filter <test pattern>]
 ```
 
-The same limits apply locally: per-test timeout and memory cap, at most 4 worker threads.
+The same limits apply locally where the machine supports them (3.2), with at most 4 worker threads.
 
 ## 6. Results site
 
 A static site on GitHub Pages, built from the `data` branch by a script in `site/`. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
 
-Everything that comes from a checker or an adapter is escaped before it reaches HTML: type strings, `reason` text, test status text, and adapter README content. Type strings routinely contain `<`, `>`, `&` and quotes, and an unescaped one would be stored XSS on the Pages domain. Adapter READMEs are rendered as Markdown with raw HTML disabled. The site also sets a Content Security Policy through a `<meta>` tag that allows no inline scripts.
+Everything that comes from a checker or an adapter is escaped before it reaches HTML: type strings, `reason` text, test status text, and adapter README content. Type strings routinely contain `<`, `>`, `&` and quotes, and an unescaped one would be stored XSS on the Pages domain. Adapter READMEs are rendered as Markdown with raw HTML disabled. Links taken from results (run URLs, repository and commit links, links inside adapter READMEs) are emitted only if they parse as `https:` URLs; anything else is shown as text.
+
+Every page sets a Content Security Policy in a `<meta>` tag:
+
+```
+default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; style-src 'self'; img-src 'self'
+```
+
+`style-src` and `img-src` allow only the site's own stylesheet and images; charts are inline SVG generated at build time. (`frame-ancestors` cannot be set from a `<meta>` tag; GitHub Pages does not allow custom headers.)
 
 Pages:
 
-- **Overview.** One row per checker, sorted alphabetically (not by score): coverage, exact, normalised, precision, the checker's own stated scope in one line, checker version and date, and a link to its adapter README. Reference rows (tsgo self-check, tsc 6) in a separate table above.
+- **Overview.** One row per checker, sorted alphabetically (not by score): coverage, exact, normalised, precision with declined count, the checker's own stated scope in one line, checker version and date, and a link to its adapter README. Reference rows (tsgo self-check, tsc 6, constant `any`) in a separate table above.
 - **Checker page.** History chart of the three metrics with pin changes marked; test status counts; breakdowns (M4); top mismatch groups with examples; the normaliser rules and how many entries each one affected for this checker.
 - **Test page.** For one test: the source, the tsgo type of each entry, and each checker's answer. Linked from every mismatch example.
 - **Methodology.** This document's sections 2 to 4 in plain language, the limitations below, and the disclosure.
@@ -312,14 +371,15 @@ Maintainer review is asked for and recorded, not required: a public checker can 
 
 - **Display, not semantics.** See 4.3. A normalised match is still a string comparison.
 - **Reference drift.** tsgo baselines change between releases, and the Go walker is still missing the TypeScript 6 underline output. Pins are explicit so numbers are comparable within a pin.
-- **tsgo non-determinism.** tsgo checks with several checkers in parallel, and some of its output can depend on checker count and file order (tsrs documents diagnostic differences of this kind). The baselines come from the test runner's fixed configuration, and the normaliser's union sorting absorbs order differences in types. Any remaining instability shows up in the tsgo self-check.
+- **tsgo non-determinism.** tsgo checks with several checkers in parallel, and some of its output can depend on checker count and file order (tsrs documents diagnostic differences of this kind). The baselines come from the test runner's fixed configuration, and the normaliser's union sorting absorbs order differences in types. Any remaining instability makes the tsgo self-check fall below 100%, which fails the run (4.4) until the cause is fixed.
 - **Tier 1 ambiguity.** Until the tier 2 dumper lands, some entries are anchored by line and text only. They are counted and reported.
+- **The corpus and the answers are public.** The test corpus and tsgo's baselines are published by Microsoft, and ts-conformance's reference archives are public too. The sandbox (3.2) stops an adapter from reading the answers at run time, but nothing stops a checker from being tuned to this corpus, or in the extreme from embedding answers in its build. Checker and adapter source is public, so the extreme case is visible to anyone who looks. Scores measure agreement on TypeScript's regression suite, not on held-out code, and checkers developed against this corpus will score higher on it than on code they have never seen. A held-out track (types for real-world code computed by tsgo inside the trusted job, with only aggregates published) is possible later; it is not planned in M1 to M4.
 - **Options and libs.** Tests set many compiler options. A checker that ignores options or ships its own lib definitions will lose points for that alone. The site states each adapter's handling.
 - **What is a "type of an expression".** The walker includes declaration names and identifiers that are not expressions, and uses special cases (heritage clauses, type alias names). Checkers that never type declaration names will show lower coverage for a reason unrelated to inference.
 - **Corpus bias.** See 4.3.
 - **Scope differences.** Biome's inference serves lint rules, Ezno's is deliberately different, stc is archived. The site states each checker's goal next to its numbers.
-- **Licensing.** The corpus and baselines are Apache-2.0 (microsoft/TypeScript). The reference archive redistributes derived data and carries TypeScript's license and notice. ts-conformance's own code is MIT.
-- **Conflict of interest.** The maintainer of ts-conformance also maintains ez-checker. Mitigations: the same adapter rules and scoring for all, alphabetical ordering, reference rows that validate the harness, unambiguous-only metrics next to every headline number (4.1), no publication until two checkers the maintainer does not maintain have rows (9), public per-entry results anyone can check, and an open invitation for other checkers' maintainers to review their adapters and this design.
+- **Licensing.** The corpus and baselines are Apache-2.0 (microsoft/TypeScript). The reference archives redistribute derived data and carries TypeScript's license and notice. ts-conformance's own code is MIT.
+- **Conflict of interest.** The maintainer of ts-conformance also maintains ez-checker, and ez-checker is developed against this corpus: its CI ratchet (`oracle/baseline.lock`) is trained on the same reference, so its scores here are scores on code it was tuned to (see "The corpus and the answers are public"). Mitigations: the same adapter rules and scoring for all, alphabetical ordering, reference rows that validate the harness, unambiguous-only metrics next to every headline number (4.1), no publication until two checkers the maintainer does not maintain have rows (9), public per-entry results anyone can check, and an open invitation for other checkers' maintainers to review their adapters and this design.
 
 ## 9. Milestones
 

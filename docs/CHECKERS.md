@@ -38,7 +38,7 @@ Test cases can set compiler options in `// @option: value` comments. An option g
 | `v7.0.2` | git submodule `tsc/_submodules/TypeScript` (TS 6 corpus at `4d4f005c`) | `tsc/testdata/baselines/reference/submodule/{compiler,conformance}/` | `.diff` files under `reference/submoduleAccepted/` and `reference/submoduleTriaged/`, indexed by `tsc/testdata/submoduleAccepted.txt` and `submoduleTriaged.txt` |
 | `v7.1-rc` and `main` | `tsc/testdata/tests/cases/{compiler,conformance}/` (promoted into the repo) | `tsc/testdata/baselines/reference/{compiler,conformance}/` | `submoduleAccepted.txt` remains as a record; 245 `.types.diff` entries are listed as accepted |
 
-At `main` on 2026-12-10 (`146917f3`) there are 7,292 `.types` files under `compiler/` and 6,141 under `conformance/`, 13,433 in total, 908 of them option variants. The number of entries in them has not been counted yet; that is part of M1. ez-checker's figure of 657,474 expressions comes from TypeScript 6 baselines and will not carry over unchanged.
+At `main` on 2026-12-10 (`146917f3`) there are 7,292 `.types` files under `compiler/` and 6,141 under `conformance/`, 13,433 in total. 2,388 of them are option variants (908 under `compiler/`, 1,480 under `conformance/`). The number of entries in them has not been counted yet; that is part of M1. ez-checker's figure of 657,474 expressions comes from TypeScript 6 baselines and will not carry over unchanged.
 
 ### Getting types without the test runner
 
@@ -69,11 +69,11 @@ Go's `internal/` rule means a program outside the `tsc` module cannot import the
 - **Per-expression types.** `CheckOutput::get_type_at_position(path, pos, debug)` and `get_type_at_position_with_span`, exposed in the WASM bindings. They need `TypeCheckOptions { store_type_mappings: true }`. Types print in TypeScript-like syntax.
 - **Limits.** It uses its own definition file instead of TypeScript's `lib.*.d.ts`. Lookup is by position, so the adapter must find the recorded span that equals the query span. Where Ezno is intentionally more precise (for example, a literal where TypeScript widens), an exact match against tsgo counts it as a mismatch.
 - **Existing comparison.** The project publishes its own comparison of diagnostics against tsc (linked from its README). ts-conformance compares displayed types, which is a different question.
-- **Fair comparisons.** Coverage and normalised match, shown next to a note that divergence is partly by design. A category view (M4) shows where it agrees on the parts of the language it supports.
+- **Fair comparisons.** Coverage and normalised match, shown next to a note that divergence is partly by design. Exact match is still shown, as for every checker, with the same note. A category view (M4) shows where it agrees on the parts of the language it supports.
 
 ### Oxc
 
-- **What it is.** Oxc has no type checker of its own. Oxlint's type-aware rules run on `tsgolint` (which embeds typescript-go) or, since tsrs 0.23, on `tsrs-lint`. "Oxc type-aware linting" therefore means tsgo or tsrs, both covered here.
+- **What it is.** Oxc has no type checker of its own. Oxlint's type-aware rules run on `tsgolint` (which embeds typescript-go) or on `tsrs-lint`: available since tsrs 0.21.0 as an opt-in through `OXLINT_TSGOLINT_PATH`, and found automatically by Oxlint 1.92.0 and later when tsrs 0.23.0 or later is installed. "Oxc type-aware linting" therefore means tsgo or tsrs, both covered here.
 
 ### stc (dudykr/stc)
 
