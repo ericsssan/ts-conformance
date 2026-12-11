@@ -112,3 +112,30 @@ func Pct(n, d int) string {
 	}
 	return fmt.Sprintf("%.2f%%", 100*float64(n)/float64(d))
 }
+
+// SelfCheckFailures lists why a self-check summary (the reference scored
+// against itself) fails; it is empty on a pass. unanchored is the number of
+// unanchored entries, which are never sent and so never covered. Every query
+// that is sent must be answered and match, exact and normalised, and there
+// must be something to check: a summary of only unanchored entries fails.
+func SelfCheckFailures(s Summary, unanchored int) []string {
+	var f []string
+	a := s.All
+	anchored := a.N - unanchored
+	if unanchored < 0 || anchored <= 0 {
+		f = append(f, fmt.Sprintf("no anchored entries (N=%d, unanchored=%d)", a.N, unanchored))
+	}
+	if s.Unambiguous.N <= 0 {
+		f = append(f, "no unambiguous entries")
+	}
+	if a.Covered != anchored {
+		f = append(f, fmt.Sprintf("covered %d != anchored %d", a.Covered, anchored))
+	}
+	if a.Exact != a.Covered || a.Normalised != a.Covered {
+		f = append(f, fmt.Sprintf("exact %d, normalised %d of covered %d", a.Exact, a.Normalised, a.Covered))
+	}
+	if s.Unambiguous.Exact != s.Unambiguous.N {
+		f = append(f, fmt.Sprintf("unambiguous exact %d of %d", s.Unambiguous.Exact, s.Unambiguous.N))
+	}
+	return f
+}

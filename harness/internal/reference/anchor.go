@@ -1,18 +1,24 @@
 package reference
 
 import (
+	"bytes"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
+const ls, ps = "\u2028", "\u2029"
+
 // Source is one test file prepared for anchoring.
 type Source struct {
 	Text       string
-	lineStarts []int  // byte offset of each ECMAScript line
-	compact    []byte // Text with "\r\n" and "\n" removed, as the walker removes them from node text
-	orig       []int  // orig[i] is the byte offset in Text of compact[i]
-	cstart     []int  // cstart[l] is the index in compact of the first byte at or after lineStarts[l]
+	lineStarts []int // byte offset of each ECMAScript line
+	// compact is Text with "\r\n" and "\n" removed, as the walker removes
+	// them from node text. A lone "\r", U+2028 and U+2029 stay: removing
+	// them too leaves 16 more entries unanchored at the pin.
+	compact []byte
+	orig    []int // orig[i] is the byte offset in Text of compact[i]
+	cstart  []int // cstart[l] is the index in compact of the first byte at or after lineStarts[l]
 }
 
 // NewSource indexes text. Lines are split as the baseline writer splits them:
@@ -27,7 +33,7 @@ func NewSource(text string) *Source {
 		case text[i] == '\r' || text[i] == '\n':
 			i++
 			s.lineStarts = append(s.lineStarts, i)
-		case strings.HasPrefix(text[i:], " ") || strings.HasPrefix(text[i:], " "):
+		case strings.HasPrefix(text[i:], ls) || strings.HasPrefix(text[i:], ps):
 			i += 3
 			s.lineStarts = append(s.lineStarts, i)
 		default:
@@ -67,7 +73,7 @@ func (s *Source) Lines() []string {
 		switch {
 		case strings.HasSuffix(line, "\r\n"):
 			line = line[:len(line)-2]
-		case strings.HasSuffix(line, " "), strings.HasSuffix(line, " "):
+		case strings.HasSuffix(line, ls), strings.HasSuffix(line, ps):
 			line = line[:len(line)-3]
 		case strings.HasSuffix(line, "\n"), strings.HasSuffix(line, "\r"):
 			line = line[:len(line)-1]
@@ -93,9 +99,10 @@ func (s *Source) Candidates(line int, text string) []Span {
 	}
 	first, _ := utf8.DecodeRuneInString(text)
 	last, _ := utf8.DecodeLastRuneInString(text)
+	tb := []byte(text)
 	var out []Span
 	for i := s.cstart[line]; i < len(s.compact) && s.orig[i] < lineEnd; i++ {
-		if i+len(text) > len(s.compact) || string(s.compact[i:i+len(text)]) != text {
+		if !bytes.HasPrefix(s.compact[i:], tb) {
 			continue
 		}
 		start := s.orig[i]

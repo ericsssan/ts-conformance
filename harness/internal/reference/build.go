@@ -3,7 +3,10 @@ package reference
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +27,9 @@ type SuiteCounts struct {
 	MissingTestFile    int    `json:"missing_test_file"`  // baselines whose test case was not found
 	UnmatchedSections  int    `json:"unmatched_sections"` // sections with no file of that name in the test
 	MisalignedSections int    `json:"misaligned_sections"`
+	// Files of a test case whose baseline name another file of the same
+	// test already has; the later file wins.
+	DuplicateUnits int `json:"duplicate_units"`
 	Stats
 }
 
@@ -42,6 +48,13 @@ func BuildSuite(suite, baselineDir, testsRoot, outDir, filter string) (*SuiteCou
 	}
 	sort.Strings(names)
 	c := &SuiteCounts{Suite: suite}
+	// Test files are read through an os.Root so a baseline header cannot
+	// reach outside the tests root, by `..` or by a symlink.
+	root, err := os.OpenRoot(testsRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	if outDir != "" {
 		if err := os.MkdirAll(filepath.Join(outDir, suite), 0o755); err != nil {
 			return nil, err
@@ -61,7 +74,7 @@ func BuildSuite(suite, baselineDir, testsRoot, outDir, filter string) (*SuiteCou
 		if inErr {
 			c.ErrorTests++
 		}
-		recs, err := buildOne(c, suite+"/"+variant, path, testsRoot, inErr)
+		recs, err := buildOne(c, suite+"/"+variant, path, root, inErr)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", base, err)
 		}
@@ -74,7 +87,22 @@ func BuildSuite(suite, baselineDir, testsRoot, outDir, filter string) (*SuiteCou
 	return c, nil
 }
 
-func buildOne(c *SuiteCounts, prefix, path, testsRoot string, inErr bool) ([]Record, error) {
+// readTest reads the test case a baseline header names. The header must be
+// a local path (not absolute, no `..`); os.Root keeps symlinks inside root.
+func readTest(root *os.Root, header string) ([]byte, error) {
+	p := filepath.FromSlash(header)
+	if header == "" || !filepath.IsLocal(p) {
+		return nil, fmt.Errorf("baseline header %q is not a path inside the tests root", header)
+	}
+	f, err := root.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+func buildOne(c *SuiteCounts, prefix, path string, root *os.Root, inErr bool) ([]Record, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -84,12 +112,19 @@ func buildOne(c *SuiteCounts, prefix, path, testsRoot string, inErr bool) ([]Rec
 		return nil, err
 	}
 	units := map[string]testcase.Unit{}
-	if code, err := os.ReadFile(filepath.Join(testsRoot, filepath.FromSlash(bl.Header))); err == nil {
+	code, err := readTest(root, bl.Header)
+	switch {
+	case err == nil:
 		for _, u := range testcase.Split(testcase.Decode(code), bl.Header).Units {
+			if _, dup := units[u.BaselineName]; dup {
+				c.DuplicateUnits++
+			}
 			units[u.BaselineName] = u
 		}
-	} else {
+	case errors.Is(err, fs.ErrNotExist):
 		c.MissingTestFile++
+	default:
+		return nil, err
 	}
 	var all []Record
 	for _, sec := range bl.Sections {

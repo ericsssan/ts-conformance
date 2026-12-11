@@ -1,0 +1,17 @@
+{
+  "suite": "compiler",
+  "baseline_files": 3,
+  "variants": 0,
+  "error_tests": 1,
+  "sections": 4,
+  "missing_test_file": 0,
+  "unmatched_sections": 0,
+  "misaligned_sections": 0,
+  "duplicate_units": 0,
+  "entries": 15,
+  "ambiguous_split": 0,
+  "ambiguous_anchor": 1,
+  "unanchored": 1,
+  "in_error_test": 3,
+  "empty_text": 0
+}

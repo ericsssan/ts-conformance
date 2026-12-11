@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/lock"
 )
@@ -102,19 +103,84 @@ func (c *Corpus) SuitePaths(suite string) Paths {
 // Open returns the corpus for l under cacheRoot without fetching. It fails if
 // a checkout is missing or incomplete.
 func Open(l *lock.Lock, cacheRoot string) (*Corpus, error) {
+	if err := checkRoot(cacheRoot); err != nil {
+		return nil, err
+	}
 	mainDir, testsDir := Dirs(l, cacheRoot)
 	if !stamped(mainDir, l.Commit, MainPatterns(l)) {
 		return nil, fmt.Errorf("corpus %s not fetched in %s (run `harness fetch`)", l.Tag, mainDir)
 	}
-	if l.Layout == lock.LayoutSubmodule && !stamped(testsDir, l.SubmoduleCommit, TestPatterns(l)) {
-		return nil, fmt.Errorf("test cases %s not fetched in %s (run `harness fetch`)", l.SubmoduleCommit, testsDir)
+	if err := verify(mainDir, l.Commit); err != nil {
+		return nil, err
+	}
+	if l.Layout == lock.LayoutSubmodule {
+		if !stamped(testsDir, l.SubmoduleCommit, TestPatterns(l)) {
+			return nil, fmt.Errorf("test cases %s not fetched in %s (run `harness fetch`)", l.SubmoduleCommit, testsDir)
+		}
+		if err := verify(testsDir, l.SubmoduleCommit); err != nil {
+			return nil, err
+		}
 	}
 	return &Corpus{Lock: l, MainDir: mainDir, TestsDir: testsDir}, nil
+}
+
+// checkRoot refuses a cache root that is missing, not a directory, not
+// owned by the current user, or writable by group or others: anyone who can
+// write there can change what the harness reads as the reference.
+func checkRoot(root string) error {
+	fi, err := os.Lstat(root)
+	if err != nil {
+		return fmt.Errorf("cache root: %w", err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("cache root %s is not a directory", root)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("cache root %s is writable by group or others (mode %v)", root, fi.Mode().Perm())
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("cache root %s is owned by uid %d, not %d", root, st.Uid, os.Getuid())
+	}
+	return nil
+}
+
+// verify checks a reused checkout: HEAD is the pin and the worktree has no
+// changes, staged, unstaged or untracked.
+func verify(dir, commit string) error {
+	head, err := git(dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(head) != commit {
+		return fmt.Errorf("%s: HEAD is %s, want %s (delete it and run `harness fetch`)", dir, strings.TrimSpace(head), commit)
+	}
+	st, err := git(dir, "status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return err
+	}
+	if st != "" {
+		return fmt.Errorf("%s: worktree is not clean (delete it and run `harness fetch`):\n%s", dir, firstLines(st, 5))
+	}
+	return nil
+}
+
+func firstLines(s string, n int) string {
+	l := strings.SplitN(s, "\n", n+1)
+	if len(l) > n {
+		l = append(l[:n], "...")
+	}
+	return strings.Join(l, "\n")
 }
 
 // Fetch makes sure the pinned corpus is checked out under cacheRoot, reusing
 // existing checkouts, and returns it. log receives one line per action.
 func Fetch(l *lock.Lock, cacheRoot string, log func(string)) (*Corpus, error) {
+	if err := os.MkdirAll(cacheRoot, 0o700); err != nil {
+		return nil, err
+	}
+	if err := checkRoot(cacheRoot); err != nil {
+		return nil, err
+	}
 	mainDir, testsDir := Dirs(l, cacheRoot)
 	if err := ensure(mainDir, l.Commit, MainPatterns(l), log); err != nil {
 		return nil, err
@@ -146,12 +212,15 @@ func stamped(dir, commit string, patterns []string) bool {
 
 func ensure(dir, commit string, patterns []string, log func(string)) error {
 	if stamped(dir, commit, patterns) {
+		if err := verify(dir, commit); err != nil {
+			return err
+		}
 		log("reusing " + dir)
 		return nil
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		log("init " + dir)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 		for _, args := range [][]string{
@@ -187,12 +256,27 @@ func ensure(dir, commit string, patterns []string, log func(string)) error {
 	if strings.TrimSpace(head) != commit {
 		return fmt.Errorf("%s: HEAD is %s, want %s", dir, strings.TrimSpace(head), commit)
 	}
-	return os.WriteFile(filepath.Join(dir, ".git", stampName), []byte(stampText(commit, patterns)), 0o644)
+	return os.WriteFile(filepath.Join(dir, ".git", stampName), []byte(stampText(commit, patterns)), 0o600)
+}
+
+// gitHardening keeps repository, global and system configuration from
+// running code or reaching other hosts: no hooks, no fsmonitor command, and
+// only https transport.
+var gitHardening = []string{
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.fsmonitor=",
+	"-c", "protocol.allow=never",
+	"-c", "protocol.https.allow=always",
+}
+
+func gitEnv() []string {
+	return append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
 }
 
 func git(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", append(append([]string{}, gitHardening...), args...)...)
 	cmd.Dir = dir
+	cmd.Env = gitEnv()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {

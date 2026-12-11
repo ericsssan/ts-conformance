@@ -1,0 +1,17 @@
+//// [tests/cases/compiler/multi.ts] ////
+
+=== a.ts ===
+export const a = "s";
+>a : "s"
+>"s" : "s"
+
+=== b.ts ===
+import { a } from "./a";
+>a : "s"
+
+const n = a.length;
+>n : number
+>a.length : number
+>a : "s"
+>length : number
+

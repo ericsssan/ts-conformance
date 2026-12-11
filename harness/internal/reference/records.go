@@ -37,8 +37,9 @@ func (r *Record) Has(flag string) bool {
 // SplitEntry splits `text : type`. Every ` : ` is tried; a split fits when
 // its left side matches the source on the entry's line (see Candidates). The
 // longest fitting left side wins; more than one fit is ambiguous. With no fit
-// the first ` : ` is used and the entry will not anchor.
-func SplitEntry(src *Source, line int, raw string) (text, typ string, ambiguous bool) {
+// the first ` : ` is used and the entry will not anchor. ok is false when
+// raw has no ` : ` at all; text is then raw and typ is empty.
+func SplitEntry(src *Source, line int, raw string) (text, typ string, ambiguous, ok bool) {
 	fits := 0
 	best := -1
 	first := -1
@@ -58,9 +59,9 @@ func SplitEntry(src *Source, line int, raw string) (text, typ string, ambiguous 
 		best = first
 	}
 	if best < 0 {
-		return raw, "", false
+		return raw, "", false, false
 	}
-	return raw[:best], raw[best+3:], fits > 1
+	return raw[:best], raw[best+3:], fits > 1, true
 }
 
 // FileInput is one section to turn into records.
@@ -103,7 +104,7 @@ func BuildRecords(prefix string, in FileInput, inErrorTest bool) ([]Record, Stat
 	groups := map[key][]int{}
 	var order []key
 	for i, e := range in.Entries {
-		text, typ, amb := SplitEntry(in.Source, e.Line, e.Raw)
+		text, typ, amb, ok := SplitEntry(in.Source, e.Line, e.Raw)
 		r := Record{
 			ID:   fmt.Sprintf("%s#%s#%d", prefix, in.Name, i),
 			File: in.Name,
@@ -116,6 +117,12 @@ func BuildRecords(prefix string, in FileInput, inErrorTest bool) ([]Record, Stat
 		}
 		if inErrorTest {
 			r.Flags = append(r.Flags, FlagInErrorTest)
+		}
+		if !ok {
+			// No type to compare against: never sent, never anchored.
+			r.Flags = append(r.Flags, FlagUnanchored)
+			recs[i] = r
+			continue
 		}
 		recs[i] = r
 		k := key{e.Line, text}

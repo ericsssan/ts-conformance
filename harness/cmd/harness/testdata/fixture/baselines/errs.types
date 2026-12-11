@@ -1,0 +1,8 @@
+//// [tests/cases/compiler/errs.ts] ////
+
+=== errs.ts ===
+const ok = true;
+>ok : true
+>true : true
+>stray
+
