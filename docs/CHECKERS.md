@@ -53,7 +53,7 @@ Go's `internal/` rule means a program outside the `tsc` module cannot import the
 - **What it is.** Biome 2 has its own type inference in `biome_js_type_info` and `biome_module_graph`. It exists to support lint rules such as `noFloatingPromises`, not to check whole programs. Active.
 - **Per-expression types.** Not exposed through a CLI or public API. The crate's snapshot tests print an internal form, for example `a => bool: true` for `const a = 0 !== 1`, which TypeScript prints as `boolean`.
 - **Adapter route.** A small Rust program against the crate's internal API, plus a printer from Biome's representation to TypeScript syntax. Both would need to track Biome's internals.
-- **Fair comparisons.** Coverage, and a narrow category that matches what the inference was built for (for example, whether an expression is a promise). An exact-string score across the whole corpus would mostly measure scope, not quality. Include only with the maintainers' agreement and with that framing.
+- **Fair comparisons.** Coverage, and a narrow category that matches what the inference was built for (for example, whether an expression is a promise). An exact-string score across the whole corpus would mostly measure scope, not quality. This is the one case where maintainer agreement is required before publishing (DESIGN.md section 7): other public checkers can be measured without it.
 
 ### ez-checker (ericsssan/ez-checker)
 
@@ -90,7 +90,7 @@ Go's `internal/` rule means a program outside the `tsc` module cannot import the
 
 ### tsgo self-check
 
-Running the reference adapter against its own pin must give 100% on every metric. Anything less is a harness bug, and the weekly run fails.
+tsgo itself runs through the adapter protocol (as the tier 2 dumper, on the files and options the harness sends) and must give 100% on every metric. Anything less is a harness bug, and the weekly run fails. Before tier 2 exists, the self-check only compares parsed baselines with themselves and so tests the parser and scorer, not the protocol.
 
 ### tsrs (oxc-project/tsrs)
 

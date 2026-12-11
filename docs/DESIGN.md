@@ -31,7 +31,7 @@ Parsing has two known weak points, both measured and reported rather than hidden
 
 Ambiguous entries stay in the denominator. They are scored by the harness's best guess and counted in the report so readers can see how large the effect is.
 
-**Tier 2, span dump (M1 stretch, required before M3).** A small Go file, kept in this repository and copied into a checkout of the pinned commit before building, runs the same walker (`DoTypeAndSymbolBaseline`'s node selection and printing) but writes JSON lines with exact spans:
+**Tier 2, span dump (M1 stretch, required for M2).** A small Go file, kept in this repository and copied into a checkout of the pinned commit before building, runs the same walker (`DoTypeAndSymbolBaseline`'s node selection and printing) but writes JSON lines with exact spans:
 
 ```json
 {"test":"compiler/foo(strict=true)","file":"foo.ts","start":120,"end":131,"line":7,"kind":"CallExpression","text":"foo([{a:0}])","type":"string"}
@@ -65,13 +65,15 @@ Each record:
 | `type` | Type string as printed by tsgo |
 | `flags` | `ambiguous_split`, `ambiguous_anchor`, `in_error_test` |
 
-The reference is published as a release asset of this repository, one archive per pin. Consumers check its sha256 against `manifest.json`.
+The reference is published as a release asset of this repository, one archive per pin.
+
+The trusted value is `reference_sha256` in `corpus.lock` (2.5), which only changes through a reviewed pull request. Consumers hash the downloaded archive and compare it with that value; `manifest.json` inside the archive is then checked against the archive, never the other way round. A manifest cannot vouch for the archive it ships in.
 
 ### 2.4 Sharing with ez-checker
 
 ez-checker issue #50 moves ez-checker's own oracle from tsc 6 to tsgo baselines. Both projects need the same thing: a parsed, pinned set of tsgo types. The plan is that ts-conformance produces it and ez-checker consumes it:
 
-- ez-checker's oracle reads `reference/<pin>/types/**.jsonl` instead of parsing `.types` files, and records the pin and archive sha256 in its `oracle/baseline.lock`.
+- ez-checker's oracle reads `reference/<pin>/types/**.jsonl` instead of parsing `.types` files, and records the pin and the same `reference_sha256` value as ts-conformance's `corpus.lock` in its `oracle/baseline.lock`, so both projects trust one committed hash.
 - The split and anchoring rules live in one place (this repository), so a parser fix benefits both and the two projects cannot drift apart on what "the reference" is.
 - ez-checker keeps its own ratchet and floors. ts-conformance publishes numbers; it does not gate anyone's CI.
 - During the transition ez-checker can report tsc 6 and tsgo numbers side by side, as issue #50 asks. The list of tsc 6 vs tsgo differences comes from TypeScript's own `submoduleAccepted.txt` and from the tsc 6 reference row (section 4.4).
@@ -151,11 +153,28 @@ The adapter replies with one JSON line:
 - `type: null` means the checker has no answer for that node. `reason` is free text (`unsupported`, `no-node`, `unknown`) and is shown in drill-downs.
 - An adapter declares in `adapter.toml` any placeholder strings its checker prints when it does not know a type (for example `unknown` used as "gave up"). The harness treats those as `null` for coverage. A placeholder that is also a real answer for some expressions must not be declared; the checker's results then count as given.
 - `status` other than `ok` (`crash`, `parse-error`, `unsupported-options`) means no results for that test.
-- If the adapter exceeds the per-test timeout or memory limit, the harness kills it, scores the test as no answers, records `timeout` or `oom`, and restarts the adapter for the next test.
+- If the adapter exceeds a limit, the harness kills it, scores the test as no answers, records the reason (`timeout`, `oom`, `output-limit`, `disk-limit`), and restarts the adapter for the next test.
+
+Limits are enforced from outside the adapter; an adapter's own settings are never trusted for this:
+
+- the adapter runs in its own process group, and a timeout kills the whole group, not only the direct child;
+- memory is capped at the OS level (cgroup on Linux runners), not by the adapter;
+- stdout is capped in total bytes per test and in length per JSON line; anything over the cap is discarded and scored as `output-limit`;
+- the adapter's working directory has a disk quota, and it gets no network access during the run.
 
 Offsets are UTF-8 byte offsets into the file text as sent. TypeScript uses UTF-16 internally; the harness converts, so adapters never see UTF-16.
 
-### 3.3 Fairness rules for adapters
+### 3.3 Trust boundary
+
+Adapters and the checkers they build are third-party code. ts-conformance runs them, but does not trust them or anything they produce:
+
+- they run only in checker jobs, which have no secrets and `permissions: contents: read` (5.2);
+- their output is data that the publish job validates and the site escapes (5.2, 6);
+- they share no caches with the harness or the publish job.
+
+This applies equally to ez-checker's adapter.
+
+### 3.4 Fairness rules for adapters
 
 - Every adapter gets the same inputs, the same options, the same limits, and the same scoring.
 - Adapters may only translate. They may not rewrite a checker's type output toward tsgo's beyond what the shared normaliser (4.2) does for everyone. A printer that maps a checker's internal representation to TypeScript syntax is allowed when the checker has no printer of its own; its rules are listed in the adapter README.
@@ -180,6 +199,7 @@ Also reported, but not headline metrics:
 - **Precision**: normalised match / covered. How often an answer is right when one is given. Shown so a checker that answers few expressions correctly is not hidden by low coverage, and one that answers everything is not flattered by high coverage.
 - Counts of tests by status: `ok`, `crash`, `parse-error`, `unsupported-options`, `timeout`, `oom`.
 - Counts of ambiguous reference entries (tier 1 only).
+- **Unambiguous-only metrics.** Next to every headline number, the same metric with ambiguous entries removed from numerator and denominator. The tier 1 best-guess parser is written by the ez-checker maintainer; showing both numbers lets readers check that its guesses favour no checker. When tier 2 lands the two numbers become identical.
 
 ### 4.2 The normaliser
 
@@ -205,7 +225,7 @@ Adding a rule needs a pull request with examples and the change it makes to ever
 
 Two rows are scored like checkers but shown apart from them:
 
-- **tsgo self-check**: the reference adapter against its own pin. Must be 100% on every metric; anything less fails the run as a harness bug.
+- **tsgo self-check**: tsgo run through the same protocol as every checker. The adapter is the tier 2 dumper: it receives the files and options the harness sends, compiles them with the pinned tsgo, and answers the queries. Must be 100% on every metric; anything less fails the run as a harness bug. This checks the whole path (test extraction, options, anchoring, protocol, scoring). Until tier 2 exists, the tier 1 self-check only compares parsed baselines with themselves, so it checks the parser and the scorer and nothing else; the site says so.
 - **tsc 6**: TypeScript 6.0's harness run on the same corpus. Shows how much TypeScript itself changed between 6 and 7, which is a useful floor for reading every other row.
 
 ### 4.5 Breakdowns (M4)
@@ -234,9 +254,17 @@ The harness language is chosen in M1. Requirements: no runtime beyond what GitHu
 ### 5.2 Weekly run (GitHub Actions)
 
 - Trigger: cron, Mondays 04:00 UTC, plus manual dispatch. Pull requests that touch the harness run a reduced corpus (a fixed sample of tests) for every adapter, so breakage shows up before the weekly run.
-- Job 1, reference: download the reference archive for the pinned corpus from this repository's releases, verify its sha256. Building the reference is a separate, manual workflow run only when the pin changes.
-- Job 2, one job per checker (matrix, `fail-fast: false`): resolve the checker ref (latest release or default-branch HEAD, per `adapter.toml`), record the commit, build, run the adapter over the corpus with the per-test limits, write results.
-- Job 3, aggregate: score every checker's results, compare with the previous week, publish.
+- Job 1, reference: download the reference archive for the pinned corpus from this repository's releases and verify it against `reference_sha256` in `corpus.lock`. Building the reference is a separate, manual workflow run only when the pin changes.
+- Job 2, one job per checker (matrix, `fail-fast: false`): resolve the checker ref (latest release or default-branch HEAD, per `adapter.toml`), record the commit, install the toolchain, build, run the adapter over the corpus with the limits in 3.2, write results as a job artifact.
+- Job 3, aggregate and publish: score every checker's results, compare with the previous week, publish.
+
+Trust boundary in CI (see 3.3):
+
+- **Checker jobs** run third-party code. They get no secrets, the workflow sets `permissions: contents: read` for them, and their only output is an uploaded artifact.
+- **Only the publish job writes**: to the `data` branch, to GitHub Pages and to releases. It never runs adapter or checker code.
+- **Results are untrusted data.** The publish job treats every `summary.json` and `entries.tsv.gz` as hostile input: it checks them against a schema, caps their size (compressed and uncompressed) and line count, rejects unknown fields, and never executes, imports or evaluates anything from them. An artifact that fails validation is dropped and the checker is marked stale.
+- **No shared caches.** Checker jobs and the harness or publish job never share `actions/cache` keys. A checker job may cache its own build under a key prefixed with its name; the publish job restores no cache that any checker job can write.
+- **Pull requests** run with `pull_request`, never `pull_request_target`, so code from a pull request never runs with the base repository's token or secrets.
 
 A checker whose build fails keeps last week's numbers on the site, marked stale with the failure log linked. One checker failing never blocks the others.
 
@@ -246,7 +274,7 @@ Archived checkers (stc) are run once at their final commit through manual dispat
 
 Per run, per checker:
 
-- `results/<date>/<checker>/summary.json`: metrics, counts, pin, checker commit, adapter commit, harness and normaliser versions, run URL.
+- `results/<date>/<checker>/summary.json`: metrics, counts, pin, checker commit, adapter commit, harness and normaliser versions, the exact toolchain versions used for the third-party build (for example `rustc`, `zig`, `go`, `node`) with the URL and sha256 of each installer or archive, and the run URL.
 - `results/<date>/<checker>/entries.tsv.gz`: one line per entry: id, outcome (`exact`, `normalised`, `wrong`, `null`), checker type. Attached to the run as an artifact and to a weekly release; not committed (size).
 
 Summaries are committed to a `data` branch, which is the history. Nothing in the history is rewritten; a correction is a new commit with a note.
@@ -265,6 +293,8 @@ The same limits apply locally: per-test timeout and memory cap, at most 4 worker
 
 A static site on GitHub Pages, built from the `data` branch by a script in `site/`. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
 
+Everything that comes from a checker or an adapter is escaped before it reaches HTML: type strings, `reason` text, test status text, and adapter README content. Type strings routinely contain `<`, `>`, `&` and quotes, and an unescaped one would be stored XSS on the Pages domain. Adapter READMEs are rendered as Markdown with raw HTML disabled. The site also sets a Content Security Policy through a `<meta>` tag that allows no inline scripts.
+
 Pages:
 
 - **Overview.** One row per checker, sorted alphabetically (not by score): coverage, exact, normalised, precision, the checker's own stated scope in one line, checker version and date, and a link to its adapter README. Reference rows (tsgo self-check, tsc 6) in a separate table above.
@@ -274,7 +304,9 @@ Pages:
 
 ## 7. Adding a checker
 
-Open an issue with the checker's repository, how to get a type per expression from it, and whether its maintainers agree. The adapter is merged when it builds in CI, passes the reduced corpus without harness errors, and its README states what the checker does not aim to do. Maintainer review is asked for and recorded, not required: a public checker can be measured without its maintainers' involvement, but they can always ask for corrections or removal.
+Open an issue with the checker's repository, how to get a type per expression from it, and whether its maintainers agree. The adapter is merged when it builds in CI, passes the reduced corpus without harness errors, and its README states what the checker does not aim to do.
+
+Maintainer review is asked for and recorded, not required: a public checker can be measured without its maintainers' involvement, but they can always ask for corrections or removal. The one exception is a checker whose types are not designed to be compared with TypeScript's across the corpus, such as an inference engine built only to serve lint rules (Biome, see CHECKERS.md). It is published only with its maintainers' agreement, because without their framing its numbers would mislead.
 
 ## 8. Limitations
 
@@ -287,13 +319,15 @@ Open an issue with the checker's repository, how to get a type per expression fr
 - **Corpus bias.** See 4.3.
 - **Scope differences.** Biome's inference serves lint rules, Ezno's is deliberately different, stc is archived. The site states each checker's goal next to its numbers.
 - **Licensing.** The corpus and baselines are Apache-2.0 (microsoft/TypeScript). The reference archive redistributes derived data and carries TypeScript's license and notice. ts-conformance's own code is MIT.
-- **Conflict of interest.** The maintainer of ts-conformance also maintains ez-checker. Mitigations: the same adapter rules and scoring for all, alphabetical ordering, reference rows that validate the harness, public per-entry results anyone can check, and an open invitation for other checkers' maintainers to review their adapters and this design.
+- **Conflict of interest.** The maintainer of ts-conformance also maintains ez-checker. Mitigations: the same adapter rules and scoring for all, alphabetical ordering, reference rows that validate the harness, unambiguous-only metrics next to every headline number (4.1), no publication until two checkers the maintainer does not maintain have rows (9), public per-entry results anyone can check, and an open invitation for other checkers' maintainers to review their adapters and this design.
 
 ## 9. Milestones
 
-- **M1**: harness skeleton, tier 1 reference for one pin, tsgo self-check at 100%, ez-checker adapter. Tier 2 dumper if time allows.
-- **M2**: one more checker (tsrs is the most direct; Ezno or stc as an alternative).
-- **M3**: weekly CI and the GitHub Pages site. Tier 2 required.
+- **M1**: harness skeleton, tier 1 reference for one pin, tier 1 self-check (parser and scorer), ez-checker adapter and a tsrs adapter. Tier 2 dumper if time allows.
+- **M2**: a second checker not maintained by ts-conformance's maintainer (Ezno or stc), plus the tsgo self-check through the protocol (needs tier 2).
+- **M3**: weekly CI and the GitHub Pages site, published under the launch rule below.
 - **M4**: per-category breakdowns and history charts.
+
+Launch rule: the site is not published, and no numbers are announced, until at least two checkers not maintained by ts-conformance's maintainer have rows. tsrs is the cheapest first one, since it already writes upstream-format baselines. Until then, results stay in CI artifacts.
 
 Tracking: [Roadmap, #5](https://github.com/ericsssan/ts-conformance/issues/5).
