@@ -93,6 +93,10 @@ func Parse(src string) (*Adapter, error) {
 	case a.Lib != "typescript" && a.Lib != "own":
 		return nil, fmt.Errorf("adapter.toml: lib must be \"typescript\" or \"own\"")
 	}
+	if a.Kind == KindProtocol && a.Image != "" && !strings.Contains(a.Image, "@sha256:") {
+		// A tag can move; the run must be reproducible (DESIGN.md 3.2).
+		return nil, fmt.Errorf("adapter.toml: image must be pinned by digest (name@sha256:...)")
+	}
 	if a.Kind == KindBaselines && (!contains(a.Run, "{tests}") || !contains(a.Run, "{out}")) {
 		return nil, fmt.Errorf("adapter.toml: a baselines adapter's run needs {tests} and {out}")
 	}

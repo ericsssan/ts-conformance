@@ -281,6 +281,7 @@ func (r *Runner) Run(req *Request) (*Outcome, error) {
 		}
 	}
 	r.stderr.reset()
+	r.sb.BeginRequest()
 	o := r.run(req, line, ids)
 	if o.Status == score.StatusOK || adapterStatuses[o.Status] && o.Status != score.StatusCrash {
 		r.fails = 0
@@ -323,6 +324,7 @@ func (r *Runner) run(req *Request, line []byte, ids []string) *Outcome {
 			return fail(score.StatusTimeout, fmt.Sprintf("no reply within %v", r.lim.Timeout))
 		case <-tick.C:
 			if !r.sb.SampleMemory() {
+				r.sb.Watch()
 				continue
 			}
 			if rss, err := r.sample(r.cmd.Process.Pid); err == nil && rss > r.lim.MemoryBytes {

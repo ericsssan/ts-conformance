@@ -7,6 +7,6 @@ kind        = "protocol"
 # bin/ez-checker (zig build cli -Doptimize=ReleaseFast in ez-checker).
 run         = ["{build}/bin/ez-checker-adapter", "--ez-checker", "{build}/bin/ez-checker"]
 # Both binaries are static; the image only supplies a root file system.
-image       = "docker.io/library/alpine:latest"
+image       = "docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
 lib         = "own"
 maintainers = ["@ericsssan"]

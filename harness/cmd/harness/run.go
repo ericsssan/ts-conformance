@@ -8,9 +8,11 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
@@ -226,6 +228,7 @@ func sandboxFor(mode, runtime, image string, ad *adapter.Adapter, build string, 
 	if image == "" {
 		return nil, errors.New("run: no container image (set image in adapter.toml or pass --image)")
 	}
+	runner.Sweep(runtime)
 	c := &runner.Container{Runtime: runtime, Image: image, MemoryBytes: lim.MemoryBytes, DiskBytes: lim.DiskBytes, Pids: lim.Pids,
 		Mounts: []runner.Mount{{Host: build, Container: "/adapter"}}}
 	return c, c.Check()
@@ -244,7 +247,7 @@ func cmdRun(args []string) error {
 	fs.StringVar(&sandbox, "sandbox", "container", "container (docker or podman, DESIGN.md 3.2) or local (debugging only)")
 	fs.StringVar(&runtime, "runtime", "", "docker or podman (default: the first that answers)")
 	fs.StringVar(&image, "image", "", "container image (default: adapter.toml image)")
-	fs.StringVar(&baselines, "baselines", "", "baselines adapters: a directory the checker already wrote <suite>/<variant>.types into; without it the harness runs the checker")
+	fs.StringVar(&baselines, "baselines", "", "baselines adapters: a directory the checker already wrote <suite>/<variant>.types into; without it the harness runs the checker UNSANDBOXED on the host, debugging only, and only with an explicit --sandbox local")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -291,6 +294,20 @@ func cmdRun(args []string) error {
 			return err
 		}
 		sum.Sandbox, sum.DebugOnly = sb.Name(), sb.Name() == "local"
+		// On SIGINT or SIGTERM kill the container before exiting, so no
+		// adapter outlives the run (Sweep removes any a SIGKILL leaves).
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sig)
+		go func() {
+			s, ok := <-sig
+			if !ok {
+				return
+			}
+			sb.Kill(nil)
+			logf("harness run: " + s.String() + ": adapter killed")
+			os.Exit(130)
+		}()
 		buildVar, path := "/adapter", "/adapter/bin:/usr/local/bin:/usr/bin:/bin"
 		if sum.DebugOnly {
 			buildVar, path = buildDir, filepath.Join(buildDir, "bin")+":/usr/bin:/bin"
@@ -423,7 +440,7 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 		if sandbox != "local" {
 			return nil, errors.New("run: running a baselines adapter is local only for now; pass --sandbox local, or --baselines with its output")
 		}
-		logf("harness run: LOCAL MODE for " + ad.Name + ": debugging only")
+		logf("harness run: LOCAL MODE for " + ad.Name + ": the baselines tool runs UNSANDBOXED on the host with your user's access; debugging only")
 		tmp, err := os.MkdirTemp("", "ts-conformance-baselines-")
 		if err != nil {
 			return nil, err
@@ -437,9 +454,16 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 		}
 		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Env = runner.Env(os.Getenv("PATH"))
-		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		// The tool's output is untrusted: it is capped and every line
+		// quoted (safetext), never copied raw to the terminal or CI log.
+		outBuf := &capWriter{max: 64 << 10}
+		cmd.Stdout, cmd.Stderr = outBuf, outBuf
 		logf("harness run: " + safetext.Quote(strings.Join(argv, " ")))
-		if err := cmd.Run(); err != nil {
+		err = cmd.Run()
+		for _, l := range safetext.Lines(outBuf.b, 50) {
+			logf("  " + ad.Name + " " + l)
+		}
+		if err != nil {
 			b.close()
 			return nil, fmt.Errorf("run: %s: %w", ad.Name, err)
 		}
@@ -449,6 +473,19 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 		return nil, err
 	}
 	return b, nil
+}
+
+// capWriter keeps the first max bytes written to it and drops the rest.
+type capWriter struct {
+	b   []byte
+	max int
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	if room := w.max - len(w.b); room > 0 {
+		w.b = append(w.b, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
 }
 
 // checkTree accepts only directories and regular files with one link: the

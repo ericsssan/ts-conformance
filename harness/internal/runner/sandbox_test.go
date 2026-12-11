@@ -17,7 +17,7 @@ func TestContainerArgs(t *testing.T) {
 	}
 	a := strings.Join(c.RunArgs("n1", []string{"/adapter/run", "--x"}, []string{"PATH=/bin", "HOME=/Users/me"}), " ")
 	for _, want := range []string{"--network none", "--read-only", "--memory 1073741824 --memory-swap 1073741824",
-		"--pids-limit 64", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 65534:65534",
+		"--pids-limit 64", "run -i --rm --name n1 --label ts-conformance-run=", "--init", "--ipc none", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 65534:65534",
 		"--tmpfs /work:rw,exec,nosuid,nodev,size=1048576,mode=1777", "type=bind,src=/h/build,dst=/adapter,ro",
 		"--env PATH=/bin --env HOME=/work", "-- alpine:latest /adapter/run --x"} {
 		if !strings.Contains(a, want) {
@@ -32,6 +32,8 @@ func TestContainerArgs(t *testing.T) {
 		"image":   {Runtime: "docker", Image: "--privileged", MemoryBytes: 1, DiskBytes: 1, Pids: 1},
 		"limits":  {Runtime: "docker", Image: "x"},
 		"mount":   {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{"/a", "/work"}}},
+		"equals":  {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{"/a=b", "/b"}}},
+		"quote":   {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{"/a\"", "/b"}}},
 		"comma":   {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{"/a,rw", "/b"}}},
 	} {
 		if bad.Check() == nil {
@@ -43,6 +45,42 @@ func TestContainerArgs(t *testing.T) {
 func TestOOMKills(t *testing.T) {
 	if oomKills("low 0\nhigh 0\nmax 3\noom 1\noom_kill 2\n") != 2 || oomKills("") != 0 {
 		t.Error("oomKills")
+	}
+}
+
+// TestContainerOOMBase: an OOM kill counted during an earlier request does
+// not make a later request's timeout an oom; cat runs by absolute path.
+func TestContainerOOMBase(t *testing.T) {
+	count, gone := "oom_kill 1\n", false
+	var calls []string
+	c := &Container{Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1,
+		run: func(a ...string) ([]byte, error) {
+			calls = append(calls, strings.Join(a, " "))
+			switch {
+			case a[0] == "inspect":
+				return []byte("false\n"), nil
+			case a[0] == "exec" && gone:
+				return nil, os.ErrNotExist
+			case a[0] == "exec":
+				return []byte(count), nil
+			}
+			return nil, nil
+		}}
+	if _, err := c.Command([]string{"/a"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.BeginRequest()
+	if c.OOMKilled() {
+		t.Error("earlier oom_kill relabelled this request")
+	}
+	if !slices.Contains(calls, "exec --env PATH=/usr/bin:/bin "+c.name+" /bin/cat /sys/fs/cgroup/memory.events") {
+		t.Errorf("calls %q", calls)
+	}
+	count = "oom_kill 2\n"
+	c.Watch()
+	gone = true // removed by --rm: the last count seen still tells
+	if !c.OOMKilled() {
+		t.Error("oom kill during this request missed")
 	}
 }
 
@@ -91,7 +129,7 @@ case "$line" in
   tail /dev/zero ;;
 esac
 done`
-	c := &Container{Runtime: rt, Image: "docker.io/library/alpine:latest", MemoryBytes: 64 << 20, DiskBytes: 1 << 20, Pids: 32}
+	c := &Container{Runtime: rt, Image: "docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc", MemoryBytes: 64 << 20, DiskBytes: 1 << 20, Pids: 32}
 	l := lim
 	l.Timeout = 20 * time.Second
 	r, err := New([]string{"sh", "-c", script}, c, Env("/usr/sbin:/usr/bin:/sbin:/bin"), l)

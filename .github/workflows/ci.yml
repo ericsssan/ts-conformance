@@ -35,7 +35,7 @@ jobs:
         env:
           TS_CONFORMANCE_CONTAINER_TEST: "1"
         run: |
-          docker pull docker.io/library/alpine:latest
+          docker pull docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
           go test -count=1 -run TestContainerSandbox -v ./harness/internal/runner
 
   # Rebuilds both reference archives from a fresh sparse, blobless fetch of
