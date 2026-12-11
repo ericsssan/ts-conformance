@@ -1,2 +1,31 @@
 # ts-conformance
+
 How closely do TypeScript type checkers match TypeScript? A neutral harness and public results.
+
+## Goal
+
+Several projects reimplement the TypeScript type checker, and TypeScript 7 (the Go compiler, tsgo) is now the reference. None of them publishes, on a common footing, how often it gives an expression the same type as TypeScript.
+
+ts-conformance takes every expression in TypeScript's own test corpus, asks each checker for its type, and compares the answer with the type tsgo prints in its `.types` baselines. It reports three numbers per checker:
+
+- **coverage**: how many expressions the checker gives any type;
+- **exact match**: how many types are the same string as tsgo's;
+- **normalised match**: how many are the same after a small, published normaliser (whitespace, union member order) is applied to both sides.
+
+Results will be refreshed weekly by CI against a pinned TypeScript release and published as a static site on GitHub Pages, with history and per-category breakdowns.
+
+## Status
+
+**Design stage.** Nothing is built or measured yet, and there are no results.
+
+- [docs/DESIGN.md](docs/DESIGN.md): reference data, adapter protocol, metrics, CI, site, limitations.
+- [docs/CHECKERS.md](docs/CHECKERS.md): how tsgo produces its baselines, and which checkers can be compared and on what.
+- [Roadmap (#5)](https://github.com/ericsssan/ts-conformance/issues/5) tracks milestones M1 to M4.
+
+## Disclosure
+
+The maintainer of ts-conformance also maintains [ez-checker](https://github.com/ericsssan/ez-checker), one of the checkers measured here. Every checker goes through the same adapter rules and scoring, the site orders checkers alphabetically, and per-expression results are public so anyone can check them. Maintainers of other checkers are invited to review the design and their adapters.
+
+## License
+
+MIT for this repository's code. The TypeScript test corpus and baselines it reads are Apache-2.0 (microsoft/TypeScript).
