@@ -73,7 +73,7 @@ Go's `internal/` rule means a program outside the `tsc` module cannot import the
 
 ### Oxc
 
-- **What it is.** Oxc has no type checker of its own. Oxlint's type-aware rules run on `tsgolint` (which embeds typescript-go) or on `tsrs-lint`: available since tsrs 0.21.0 as an opt-in through `OXLINT_TSGOLINT_PATH`, and found automatically by Oxlint 1.92.0 and later when tsrs 0.23.0 or later is installed. "Oxc type-aware linting" therefore means tsgo or tsrs, both covered here.
+- **What it is.** Oxc has no type checker of its own. Oxlint's type-aware rules run on `tsgolint` (which embeds typescript-go) or on `tsrs-lint`: available since tsrs 0.21.0 as an opt-in through `OXLINT_TSGOLINT_PATH`, and reported (by the tsrs project; unchecked here) to be found automatically by Oxlint 1.92.0 and later when tsrs 0.23.0 or later is installed. "Oxc type-aware linting" therefore means tsgo or tsrs, both covered here.
 
 ### stc (dudykr/stc)
 
