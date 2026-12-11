@@ -100,7 +100,7 @@ func TestOpenPromotedBuildSuite(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := c.SuitePaths("compiler")
-	sc, err := reference.BuildSuite("compiler", p.BaselineDir, p.TestsRoot, "", "")
+	sc, err := reference.BuildSuite("compiler", p.BaselineDir, p.TestsRoot, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,5 +185,71 @@ func TestGitHardened(t *testing.T) {
 	// Transports other than https are refused.
 	if _, err := git(dir, "ls-remote", "file://"+dir); err == nil {
 		t.Error("file:// transport allowed")
+	}
+}
+
+func TestOpenRefusesRepoConfig(t *testing.T) {
+	for _, extra := range []string{
+		"[filter \"x\"]\n\tclean = touch /tmp/pwned\n",
+		"[diff \"x\"]\n\ttextconv = cat\n",
+		"[include]\n\tpath = /tmp/other\n",
+		"[includeIf \"gitdir:/\"]\n\tpath = /tmp/other\n",
+		"[core]\n\tfsmonitor = /bin/true\n",
+	} {
+		l, root := promotedTree(t)
+		mainDir, _ := Dirs(l, root)
+		cfg := filepath.Join(mainDir, ".git", "config")
+		f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteString(extra)
+		f.Close()
+		if _, err := Open(l, root); err == nil || !strings.Contains(err.Error(), "does not allow") {
+			t.Errorf("%q: %v", extra, err)
+		}
+	}
+}
+
+func TestOpenRefusesIgnoredFile(t *testing.T) {
+	l, root := promotedTree(t)
+	mainDir, _ := Dirs(l, root)
+	if err := os.WriteFile(filepath.Join(mainDir, ".git", "info", "exclude"), []byte("*.dropped\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, "x.dropped"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(l, root); err == nil || !strings.Contains(err.Error(), "not clean") {
+		t.Errorf("ignored file: %v", err)
+	}
+}
+
+func TestGitEnvDropsGitVariables(t *testing.T) {
+	t.Setenv("GIT_DIR", "/elsewhere")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_SSH_COMMAND", "evil")
+	for _, kv := range gitEnv() {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "GIT_") && k != "GIT_CONFIG_NOSYSTEM" && k != "GIT_CONFIG_GLOBAL" && k != "GIT_TERMINAL_PROMPT" {
+			t.Errorf("%s passed through", kv)
+		}
+	}
+	// And git really ignores the caller's GIT_DIR.
+	l, root := promotedTree(t)
+	if _, err := Open(l, root); err != nil {
+		t.Errorf("with GIT_DIR set: %v", err)
+	}
+}
+
+func TestCheckRootSymlink(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0o700)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkRoot(link); err == nil || !strings.Contains(err.Error(), "is a symlink") {
+		t.Errorf("symlink root: %v", err)
 	}
 }

@@ -1,14 +1,13 @@
 package reference
 
 import (
-	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,14 +29,18 @@ type SuiteCounts struct {
 	// Files of a test case whose baseline name another file of the same
 	// test already has; the later file wins.
 	DuplicateUnits int `json:"duplicate_units"`
+	// Variants refused as invalid-path (DESIGN.md 3.2).
+	InvalidPath int `json:"invalid_path"`
+	// Variants whose name sets an option value the test case does not list.
+	VariantMismatch int `json:"variant_mismatch"`
 	Stats
 }
 
 // BuildSuite parses every `.types` file in baselineDir (sorted by name),
-// anchors it against the test case under testsRoot, and writes
-// outDir/<suite>/<variant>.jsonl. outDir may be empty to skip writing.
-// filter, if set, is a glob on baseline file names.
-func BuildSuite(suite, baselineDir, testsRoot, outDir, filter string) (*SuiteCounts, error) {
+// anchors it against the test case under testsRoot, and writes the answers
+// and inputs of each variant to out (nil writes nothing). filter, if set, is
+// a glob on baseline file names.
+func BuildSuite(suite, baselineDir, testsRoot string, out *Outputs, filter string) (*SuiteCounts, error) {
 	glob := "*.types"
 	if filter != "" {
 		glob = filter
@@ -55,10 +58,8 @@ func BuildSuite(suite, baselineDir, testsRoot, outDir, filter string) (*SuiteCou
 		return nil, err
 	}
 	defer root.Close()
-	if outDir != "" {
-		if err := os.MkdirAll(filepath.Join(outDir, suite), 0o755); err != nil {
-			return nil, err
-		}
+	if out == nil {
+		out = &Outputs{}
 	}
 	for _, path := range names {
 		if !strings.HasSuffix(path, ".types") {
@@ -74,17 +75,56 @@ func BuildSuite(suite, baselineDir, testsRoot, outDir, filter string) (*SuiteCou
 		if inErr {
 			c.ErrorTests++
 		}
-		recs, err := buildOne(c, suite+"/"+variant, path, root, inErr)
+		recs, in, err := buildOne(c, suite+"/"+variant, path, root, inErr)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", base, err)
 		}
-		if outDir != "" {
-			if err := writeJSONL(filepath.Join(outDir, suite, variant+".jsonl"), recs); err != nil {
+		if out.Answers != nil {
+			b, err := jsonl(recs)
+			if err != nil {
+				return nil, err
+			}
+			if err := out.Answers.Put("types/"+suite+"/"+variant+".jsonl", b); err != nil {
+				return nil, err
+			}
+		}
+		if out.Inputs != nil && in != nil {
+			if err := putInputs(out.Inputs, suite, variant, in, recs); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return c, nil
+}
+
+// testInput is what buildOne knows about a variant's test case.
+type testInput struct {
+	TestInput
+	paths map[string]string // baseline section name -> virtual path
+}
+
+func putInputs(sink Sink, suite, variant string, in *testInput, recs []Record) error {
+	qs := make([]Query, len(recs))
+	for i, r := range recs {
+		f, ok := in.paths[r.File]
+		if !ok {
+			// A section with no file in the test: its entries are all
+			// unanchored and never sent; keep the baseline name.
+			f = r.File
+		}
+		qs[i] = Query{ID: r.ID, File: f, Line: r.Line, Start: r.Start, End: r.End, Text: r.Text, Flags: r.Flags}
+	}
+	b, err := jsonDoc(&in.TestInput)
+	if err != nil {
+		return err
+	}
+	if err := sink.Put("tests/"+suite+"/"+variant+".json", b); err != nil {
+		return err
+	}
+	if b, err = jsonl(qs); err != nil {
+		return err
+	}
+	return sink.Put("queries/"+suite+"/"+variant+".jsonl", b)
 }
 
 // readTest reads the test case a baseline header names. The header must be
@@ -102,29 +142,51 @@ func readTest(root *os.Root, header string) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
-func buildOne(c *SuiteCounts, prefix, path string, root *os.Root, inErr bool) ([]Record, error) {
+// buildOne returns the records of one baseline and, when its test case was
+// found, the test's inputs for this variant.
+func buildOne(c *SuiteCounts, prefix, path string, root *os.Root, inErr bool) ([]Record, *testInput, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	bl, err := ParseBaseline(string(b))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	units := map[string]testcase.Unit{}
+	var in *testInput
 	code, err := readTest(root, bl.Header)
 	switch {
 	case err == nil:
-		for _, u := range testcase.Split(testcase.Decode(code), bl.Header).Units {
+		text := testcase.Decode(code)
+		tc := testcase.Split(text, bl.Header)
+		opts, ok := testcase.VariantOptions(testcase.Settings(text), prefix[strings.Index(prefix, "/")+1:])
+		if !ok {
+			c.VariantMismatch++
+		}
+		in = &testInput{TestInput: TestInput{Test: prefix, Case: bl.Header, Status: "ok", Options: opts,
+			CurrentDirectory: tc.CurrentDirectory, Symlinks: tc.Symlinks, Files: []InputFile{}}, paths: map[string]string{}}
+		if tc.InvalidPath != "" {
+			c.InvalidPath++
+			in.Status, in.InvalidPath, in.Symlinks = "invalid-path", tc.InvalidPath, nil
+		}
+		for _, u := range tc.Units {
 			if _, dup := units[u.BaselineName]; dup {
 				c.DuplicateUnits++
 			}
 			units[u.BaselineName] = u
+			in.paths[u.BaselineName] = u.Path
+			if tc.InvalidPath == "" {
+				// The runner's file system is a map: a later file with
+				// the same path replaces the earlier one.
+				in.Files = slices.DeleteFunc(in.Files, func(f InputFile) bool { return f.Name == u.Path })
+				in.Files = append(in.Files, InputFile{Name: u.Path, Text: u.Content})
+			}
 		}
 	case errors.Is(err, fs.ErrNotExist):
 		c.MissingTestFile++
 	default:
-		return nil, err
+		return nil, nil, err
 	}
 	var all []Record
 	for _, sec := range bl.Sections {
@@ -154,7 +216,7 @@ func buildOne(c *SuiteCounts, prefix, path string, root *os.Root, inErr bool) ([
 		c.Stats.Add(st)
 		all = append(all, recs...)
 	}
-	return all, nil
+	return all, in, nil
 }
 
 // entriesWithoutSource numbers the `>` lines of a section by the count of
@@ -172,28 +234,22 @@ func entriesWithoutSource(sec Section) []RawEntry {
 	return out
 }
 
-func writeJSONL(path string, recs []Record) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	w := bufio.NewWriter(f)
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	for i := range recs {
-		if err := enc.Encode(&recs[i]); err != nil {
-			f.Close()
-			return err
-		}
-	}
-	if err := w.Flush(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
-
 func exists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// Add adds o's counts (not its name) to c.
+func (c *SuiteCounts) Add(o *SuiteCounts) {
+	c.BaselineFiles += o.BaselineFiles
+	c.Variants += o.Variants
+	c.ErrorTests += o.ErrorTests
+	c.Sections += o.Sections
+	c.MissingTestFile += o.MissingTestFile
+	c.UnmatchedSections += o.UnmatchedSections
+	c.MisalignedSections += o.MisalignedSections
+	c.DuplicateUnits += o.DuplicateUnits
+	c.InvalidPath += o.InvalidPath
+	c.VariantMismatch += o.VariantMismatch
+	c.Stats.Add(o.Stats)
 }

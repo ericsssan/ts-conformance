@@ -56,3 +56,49 @@ func TestDecode(t *testing.T) {
 		}
 	}
 }
+
+func TestVariantOptions(t *testing.T) {
+	code := "// @strict: true, false\n// @Target: ES2015, ESNext;\n// @lib: es5\n// @filename: a.ts\nlet a = 1;\n// @noEmit: *\n"
+	set := Settings(code)
+	if set["target"] != "ES2015, ESNext" || set["filename"] != "a.ts" {
+		t.Fatalf("settings %v", set)
+	}
+	o, ok := VariantOptions(set, "foo(strict=false,target=esnext)")
+	if !ok || o["strict"] != "false" || o["target"] != "esnext" || o["lib"] != "es5" || o["noemit"] != "*" {
+		t.Errorf("variant options %v %v", o, ok)
+	}
+	if _, has := o["filename"]; has {
+		t.Error("filename sent as an option")
+	}
+	if o, ok := VariantOptions(set, "foo(noemit=true)"); !ok || o["noemit"] != "true" {
+		t.Errorf("star: %v %v", o, ok)
+	}
+	if _, ok := VariantOptions(set, "foo(target=es5)"); ok {
+		t.Error("value not listed in the test accepted")
+	}
+	// Parentheses that are part of the name, not a variant.
+	if o, ok := VariantOptions(set, "foo(bar)"); !ok || o["strict"] != "true, false" {
+		t.Errorf("plain name %v %v", o, ok)
+	}
+}
+
+func TestSymlinksAndBadPaths(t *testing.T) {
+	tc := Split("// @filename: /a/b.ts\nx;\n// @symlink: /c/d.ts, e.ts\n", "t.ts")
+	if tc.Symlinks["/c/d.ts"] != "/a/b.ts" || tc.Symlinks["/.src/e.ts"] != "/a/b.ts" || tc.InvalidPath != "" {
+		t.Errorf("symlinks %v invalid %q", tc.Symlinks, tc.InvalidPath)
+	}
+	for _, src := range []string{
+		"// @filename: ../x.ts\nx;\n",
+		"// @filename: a\\b.ts\nx;\n",
+		"// @filename: a.ts\nx;\n// @symlink: /x/../y.ts\n",
+		"// @currentDirectory: /a/..\n// @filename: a.ts\nx;\n",
+		"// @filename: a\x00.ts\nx;\n",
+	} {
+		if Split(src, "t.ts").InvalidPath == "" {
+			t.Errorf("%q accepted", src)
+		}
+	}
+	if BadPath("/a..b/c..") {
+		t.Error("dots inside a segment refused")
+	}
+}

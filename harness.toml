@@ -1,0 +1,21 @@
+# Harness-wide limits and ref policy (DESIGN.md 3.1, 3.2, 5.4). The same for
+# every checker. An adapter may override one only at its checker
+# maintainers' request, listed on the checker's page. Changes by pull request.
+
+# Per test variant.
+timeout_seconds      = 30
+memory_bytes         = 4_294_967_296   # 4 GiB (cgroup memory.max, swap the same)
+disk_bytes           = 1_073_741_824   # 1 GiB tmpfs working directory
+stdout_bytes         = 67_108_864      # 64 MiB per test
+stdout_line_bytes    = 1_048_576       # 1 MiB per JSON line
+stderr_bytes         = 1_048_576       # 1 MiB per test; the rest is dropped
+pids                 = 512             # --pids-limit
+
+# Local runs use at most this many worker threads (DESIGN.md 5.4).
+max_workers          = 4
+
+# Which checker commit is measured: the latest tagged release; a checker
+# with no releases is tracked at its default-branch HEAD at run time. The
+# resolved commit is always recorded.
+ref_policy           = "latest-release"
+ref_policy_fallback  = "default-branch-head"

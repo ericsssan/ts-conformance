@@ -1,0 +1,66 @@
+== tests/compiler/errs.json
+{
+ "test": "compiler/errs",
+ "case": "tests/cases/compiler/errs.ts",
+ "status": "ok",
+ "options": {},
+ "current_directory": "/.src",
+ "files": [
+  {
+   "name": "/.src/errs.ts",
+   "text": "const ok = true;\n"
+  }
+ ]
+}
+== queries/compiler/errs.jsonl
+{"id":"compiler/errs#errs.ts#0","file":"/.src/errs.ts","line":0,"start":6,"end":8,"text":"ok","flags":["in_error_test"]}
+{"id":"compiler/errs#errs.ts#1","file":"/.src/errs.ts","line":0,"start":11,"end":15,"text":"true","flags":["in_error_test"]}
+{"id":"compiler/errs#errs.ts#2","file":"/.src/errs.ts","line":0,"text":"stray","flags":["in_error_test","unanchored"]}
+== tests/compiler/multi.json
+{
+ "test": "compiler/multi",
+ "case": "tests/cases/compiler/multi.ts",
+ "status": "ok",
+ "options": {
+  "strict": "true"
+ },
+ "current_directory": "/.src",
+ "files": [
+  {
+   "name": "/.src/a.ts",
+   "text": "export const a = \"s\";"
+  },
+  {
+   "name": "/.src/b.ts",
+   "text": "import { a } from \"./a\";\nconst n = a.length;\n"
+  }
+ ]
+}
+== queries/compiler/multi.jsonl
+{"id":"compiler/multi#a.ts#0","file":"/.src/a.ts","line":0,"start":13,"end":14,"text":"a"}
+{"id":"compiler/multi#a.ts#1","file":"/.src/a.ts","line":0,"start":17,"end":20,"text":"\"s\""}
+{"id":"compiler/multi#b.ts#0","file":"/.src/b.ts","line":0,"start":9,"end":10,"text":"a","flags":["ambiguous_anchor"]}
+{"id":"compiler/multi#b.ts#1","file":"/.src/b.ts","line":1,"start":31,"end":32,"text":"n"}
+{"id":"compiler/multi#b.ts#2","file":"/.src/b.ts","line":1,"start":35,"end":43,"text":"a.length"}
+{"id":"compiler/multi#b.ts#3","file":"/.src/b.ts","line":1,"start":35,"end":36,"text":"a"}
+{"id":"compiler/multi#b.ts#4","file":"/.src/b.ts","line":1,"start":37,"end":43,"text":"length"}
+== tests/compiler/simple.json
+{
+ "test": "compiler/simple",
+ "case": "tests/cases/compiler/simple.ts",
+ "status": "ok",
+ "options": {},
+ "current_directory": "/.src",
+ "files": [
+  {
+   "name": "/.src/simple.ts",
+   "text": "let x = 1;\nx + x;\n"
+  }
+ ]
+}
+== queries/compiler/simple.jsonl
+{"id":"compiler/simple#simple.ts#0","file":"/.src/simple.ts","line":0,"start":4,"end":5,"text":"x"}
+{"id":"compiler/simple#simple.ts#1","file":"/.src/simple.ts","line":0,"start":8,"end":9,"text":"1"}
+{"id":"compiler/simple#simple.ts#2","file":"/.src/simple.ts","line":1,"start":11,"end":16,"text":"x + x"}
+{"id":"compiler/simple#simple.ts#3","file":"/.src/simple.ts","line":1,"start":11,"end":12,"text":"x"}
+{"id":"compiler/simple#simple.ts#4","file":"/.src/simple.ts","line":1,"start":15,"end":16,"text":"x"}

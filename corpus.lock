@@ -6,6 +6,16 @@ layout            = "submodule"  # v7.0.x: tests in the tsc/_submodules/TypeScri
 # The fetch step checks it against the tree and refuses to run if they differ.
 submodule_commit  = "4d4f005c8541e0255a9d8791205fdce326e462bc"
 suites            = ["compiler", "conformance"]
-# Set when the reference archives are first published (later M1 slice).
-inputs_sha256     = ""
-answers_sha256    = ""
+# Tier 1 self-check limits, measured at typescript_commit. selfcheck_commit
+# must equal typescript_commit: a pin change fails until they are re-measured.
+# Lowering a limit is fine; raising one needs a reason in the pull request.
+selfcheck_commit         = "1e4744d68260a7cb91b62b12edc3f6a2187faaf1"
+selfcheck_max_unanchored = 678
+selfcheck_max_misaligned = 3
+# sha256 of the reference archives built by `harness archive` at this pin
+# with go1.27.2 (gzip output is deterministic for one Go version, so rebuild
+# with the same Go to reproduce them). These are the trusted values:
+# `harness verify` hashes an archive and compares it with them before it
+# reads the manifest inside.
+inputs_sha256     = "8ce1efaf8d11e9fc38ce4ec917836ff49a20efa78d0196ec735011f12dd6b2e4"
+answers_sha256    = "b590ad7c024426116d1eea3cb907e746a09045a157cd200809aee4f4b398bb34"

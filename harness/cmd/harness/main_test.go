@@ -8,16 +8,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericsssan/ts-conformance/harness/internal/lock"
 	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
 
+// lim are fixture limits; the real ones are in corpus.lock.
+var lim = lock.SelfCheckLimits{MaxUnanchored: 10, MaxMisaligned: 0}
+
 // TestFixtureCorpus builds the reference for a tiny corpus, compares counts
 // and records with golden files, and runs the self-check pass logic on it.
 func TestFixtureCorpus(t *testing.T) {
 	out := t.TempDir()
-	c, err := reference.BuildSuite("compiler", "testdata/fixture/baselines", "testdata/fixture", filepath.Join(out, "types"), "")
+	ss := newSelfScorer(reference.DirSink(out))
+	c, err := reference.BuildSuite("compiler", "testdata/fixture/baselines", "testdata/fixture", &reference.Outputs{Answers: ss, Inputs: reference.DirSink(out)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,23 +37,32 @@ func TestFixtureCorpus(t *testing.T) {
 	}
 	golden(t, "testdata/fixture/counts.golden.json", string(got)+"\n")
 	golden(t, "testdata/fixture/records.golden.txt", strings.Join(recs, ""))
-
-	res, err := selfScore(filepath.Join(out, "types"))
-	if err != nil {
-		t.Fatal(err)
+	var inputs []string
+	for _, n := range []string{"errs", "multi", "simple"} {
+		for _, f := range []string{"tests/compiler/" + n + ".json", "queries/compiler/" + n + ".jsonl"} {
+			b, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(f)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs = append(inputs, "== "+f+"\n"+string(b))
+		}
 	}
-	if f := selfCheckFailures(res.Summary, c, false); len(f) != 0 {
+	golden(t, "testdata/fixture/inputs.golden.txt", strings.Join(inputs, ""))
+
+	res := ss.result()
+	if f := selfCheckFailures(res.Summary, c, lim, false); len(f) != 0 {
 		t.Errorf("fixture fails self-check: %v", f)
 	}
 	// Each limit trips on its own.
 	for name, mut := range map[string]func(*reference.SuiteCounts){
 		"missing test file": func(c *reference.SuiteCounts) { c.MissingTestFile = 1 },
-		"unanchored limit":  func(c *reference.SuiteCounts) { c.Unanchored = maxUnanchored + 1 },
-		"misaligned limit":  func(c *reference.SuiteCounts) { c.MisalignedSections = maxMisaligned + 1 },
+		"unanchored limit":  func(c *reference.SuiteCounts) { c.Unanchored = lim.MaxUnanchored + 1 },
+		"misaligned limit":  func(c *reference.SuiteCounts) { c.MisalignedSections = lim.MaxMisaligned + 1 },
+		"variant mismatch":  func(c *reference.SuiteCounts) { c.VariantMismatch = 1 },
 	} {
 		cc := *c
 		mut(&cc)
-		if f := selfCheckFailures(res.Summary, &cc, false); len(f) == 0 {
+		if f := selfCheckFailures(res.Summary, &cc, lim, false); len(f) == 0 {
 			t.Errorf("%s: passed", name)
 		}
 	}
@@ -57,19 +71,15 @@ func TestFixtureCorpus(t *testing.T) {
 // TestSelfCheckAllUnanchored is the nothing-checked case end to end: with no
 // test files every entry is unanchored and the self-check must fail.
 func TestSelfCheckAllUnanchored(t *testing.T) {
-	out := t.TempDir()
-	c, err := reference.BuildSuite("compiler", "testdata/fixture/baselines", t.TempDir(), filepath.Join(out, "types"), "")
+	ss := newSelfScorer(nil)
+	c, err := reference.BuildSuite("compiler", "testdata/fixture/baselines", t.TempDir(), &reference.Outputs{Answers: ss}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Unanchored != c.Entries || c.Entries == 0 {
 		t.Fatalf("counts %+v", c)
 	}
-	res, err := selfScore(filepath.Join(out, "types"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f := selfCheckFailures(res.Summary, c, true); len(f) == 0 {
+	if f := selfCheckFailures(ss.result().Summary, c, lim, true); len(f) == 0 {
 		t.Error("all-unanchored corpus passed")
 	}
 }
