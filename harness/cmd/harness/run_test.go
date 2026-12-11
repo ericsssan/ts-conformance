@@ -11,6 +11,7 @@ import (
 	"github.com/ericsssan/ts-conformance/harness/internal/config"
 	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
 	"github.com/ericsssan/ts-conformance/harness/internal/reference"
+	"github.com/ericsssan/ts-conformance/harness/internal/runner"
 	"github.com/ericsssan/ts-conformance/harness/internal/score"
 )
 
@@ -105,6 +106,19 @@ func TestImagePin(t *testing.T) {
 		if _, err := sandboxFor("container", "docker", img, false, ad, "/b", lim); err == nil || !strings.Contains(err.Error(), "pinned") {
 			t.Errorf("%s: %v", img, err)
 		}
+	}
+	sb, err := sandboxFor("container", "docker", "alpine:latest", true, ad, "/host/build", lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, p := adapterPaths(sb, "/host/build")
+	ad.Run = []string{"{build}/bin/a"}
+	argv, err := ad.Argv(map[string]string{"{build}": b})
+	if err != nil || argv[0] != "/adapter/bin/a" || p != "/adapter/bin:/usr/local/bin:/usr/bin:/bin" {
+		t.Errorf("unpinned container: argv %v env PATH=%s %v", argv, p, err)
+	}
+	if lb, _ := adapterPaths(&runner.Local{}, "/host/build"); lb != "/host/build" {
+		t.Errorf("local build %s", lb)
 	}
 	if !adapter.PinnedImage("alpine@sha256:" + strings.Repeat("a", 64)) {
 		t.Error("pinned image refused")

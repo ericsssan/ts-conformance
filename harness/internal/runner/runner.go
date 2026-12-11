@@ -220,6 +220,7 @@ func (r *Runner) start() error {
 		r.sb.Kill(cmd)
 		return fmt.Errorf("runner: start %s: %w", r.argv[0], err)
 	}
+	r.sb.Started(cmd)
 	r.cmd, r.stdin = cmd, in
 	r.stdout = bufio.NewReaderSize(out, 64<<10)
 	r.stderr = &capBuffer{max: r.lim.StderrBytes}

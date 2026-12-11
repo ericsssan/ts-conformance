@@ -316,10 +316,7 @@ func cmdRun(args []string) error {
 		// outlives the run (Sweep removes any a SIGKILL leaves).
 		stop := onSignal(func() { sb.Kill(nil) })
 		defer stop()
-		buildVar, path := "/adapter", "/adapter/bin:/usr/local/bin:/usr/bin:/bin"
-		if sum.DebugOnly {
-			buildVar, path = buildDir, filepath.Join(buildDir, "bin")+":/usr/bin:/bin"
-		}
+		buildVar, path := adapterPaths(sb, buildDir)
 		argv, err := ad.Argv(map[string]string{"{build}": buildVar})
 		if err != nil {
 			return err
@@ -386,6 +383,15 @@ func cmdRun(args []string) error {
 // onSignal runs cleanup and exits 128+signal (130 on SIGINT, 143 on
 // SIGTERM) when one of them arrives, since os.Exit skips deferred cleanup.
 // The returned func stops watching.
+// adapterPaths returns {build} and PATH for the adapter: host paths in
+// local mode, the /adapter mount in a container (pinned or not).
+func adapterPaths(sb runner.Sandbox, buildDir string) (build, path string) {
+	if sb.Name() == "local" {
+		return buildDir, filepath.Join(buildDir, "bin") + ":/usr/bin:/bin"
+	}
+	return "/adapter", "/adapter/bin:/usr/local/bin:/usr/bin:/bin"
+}
+
 func onSignal(cleanup func()) func() {
 	sig := make(chan os.Signal, 1)
 	done := make(chan struct{})

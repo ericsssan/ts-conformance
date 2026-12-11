@@ -25,6 +25,8 @@ type Sandbox interface {
 	// Kill kills the adapter and everything it started, and releases what
 	// Command set up. It is called once per started command.
 	Kill(cmd *exec.Cmd)
+	// Started is called once cmd has started; after Kill(nil) it kills cmd.
+	Started(cmd *exec.Cmd)
 	// BeginRequest marks the start of one request; OOMKilled reports only
 	// OOM kills after the latest mark.
 	BeginRequest()
@@ -47,9 +49,11 @@ type Sandbox interface {
 // and there is no network, disk, process-count or filesystem isolation. It
 // is for debugging, never for publication.
 type Local struct {
-	mu   sync.Mutex // Kill may come from a signal handler
-	home string
-	cmd  *exec.Cmd
+	mu     sync.Mutex // Kill may come from a signal handler
+	home   string
+	cmd    *exec.Cmd
+	pid    int  // cmd's pid once Started
+	closed bool // Kill(nil) ran: start nothing more
 }
 
 func (l *Local) Name() string       { return "local" }
@@ -68,34 +72,59 @@ func (l *Local) Command(argv, env []string) (*exec.Cmd, error) {
 	cmd.Env = withHome(env, home)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	l.mu.Lock()
-	l.home, l.cmd = home, cmd
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	if l.closed {
+		os.RemoveAll(home)
+		return nil, errClosed
+	}
+	l.home, l.cmd, l.pid = home, cmd, 0
 	return cmd, nil
 }
 
-// Kill kills cmd's process group, or with a nil cmd (a signal handler) the
-// live command's, and removes the temporary HOME. The group is never sent
-// the harness's SIGINT (Setpgid), so it must be killed here.
-func (l *Local) Kill(cmd *exec.Cmd) {
+func (l *Local) Started(cmd *exec.Cmd) {
 	l.mu.Lock()
-	if cmd == nil {
-		cmd = l.cmd
+	defer l.mu.Unlock()
+	if l.closed {
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		return
 	}
 	if cmd == l.cmd {
-		l.cmd = nil
+		l.pid = cmd.Process.Pid
 	}
-	home := l.home
-	l.home = ""
+}
+
+// Kill kills cmd's process group, or with a nil cmd (a signal handler) the
+// live command's, and removes the temporary HOME if cmd is the live
+// command. The group is never sent the harness's SIGINT (Setpgid), so it
+// must be killed here.
+func (l *Local) Kill(cmd *exec.Cmd) {
+	pid, home := 0, ""
+	l.mu.Lock()
+	if cmd == nil {
+		l.closed = true
+	}
+	if cmd == nil || cmd == l.cmd {
+		pid, home = l.pid, l.home
+		l.cmd, l.pid, l.home = nil, 0, ""
+	} else if cmd.Process != nil {
+		// A stale command of the caller's own goroutine.
+		pid = cmd.Process.Pid
+	}
 	l.mu.Unlock()
-	if cmd != nil && cmd.Process != nil {
+	if pid > 0 {
 		// The negative pid is the whole process group. Processes that left
 		// the group survive this (README: local mode can leak processes).
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		syscall.Kill(-pid, syscall.SIGKILL)
 	}
 	if home != "" {
 		os.RemoveAll(home)
 	}
 }
+
+var errClosed = errors.New("sandbox: killed by a signal")
+
+// logf reports cleanup failures; tests replace it.
+var logf = func(s string) { fmt.Fprintln(os.Stderr, s) }
 
 // withHome returns env with HOME replaced (or added).
 func withHome(env []string, home string) []string {
@@ -144,8 +173,11 @@ type Container struct {
 	// its own creation time, for Sweep.
 	RunID string
 
-	mu   sync.Mutex // guards name: Kill may come from a signal handler
-	name string
+	mu     sync.Mutex // guards name, cmd, pid, closed: Kill may come from a signal handler
+	name   string
+	cmd    *exec.Cmd // the runtime client of name
+	pid    int       // its pid once Started
+	closed bool      // Kill(nil) ran: start nothing more
 	// OOM accounting (cgroup memory.events oom_kill): base is the count
 	// at the last BeginRequest, seen the latest count read, hostEvents the
 	// cgroup file on the host when the runtime's host is this host.
@@ -249,10 +281,7 @@ func (c *Container) Command(argv, env []string) (*exec.Cmd, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
-	c.name = "ts-conformance-" + c.runID() + "-" + hex.EncodeToString(b[:])
-	name := c.name
-	c.mu.Unlock()
+	name := "ts-conformance-" + c.runID() + "-" + hex.EncodeToString(b[:])
 	c.base, c.seen, c.hostEvents, c.lastWatch = 0, 0, "", time.Time{}
 	cmd := exec.Command(c.Runtime, c.RunArgs(name, argv, env)...)
 	// The runtime client gets a minimal environment of its own; none of it
@@ -261,7 +290,25 @@ func (c *Container) Command(argv, env []string) (*exec.Cmd, error) {
 	// The client is its own process group, so the harness's own signals do
 	// not reach it, and killing the group never touches the harness.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, errClosed
+	}
+	c.name, c.cmd, c.pid = name, cmd, 0
 	return cmd, nil
+}
+
+func (c *Container) Started(cmd *exec.Cmd) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		return
+	}
+	if cmd == c.cmd {
+		c.pid = cmd.Process.Pid
+	}
 }
 
 const (
@@ -278,12 +325,17 @@ const (
 // later process that reuses the pid has another start time.
 var harnessStart = time.Now()
 
-// hostID names this host in labels: its hostname and, where there is one,
-// its machine id; only characters safe in a label value.
+// hostID names this host in labels: its hostname and, where there are
+// these, its machine id and pid namespace (two containerized harnesses with
+// one hostname and image share the first two); only characters safe in a
+// label value. Its pid label is only meaningful within that namespace.
 func hostID() string {
 	h, _ := os.Hostname()
 	if b, err := os.ReadFile("/etc/machine-id"); err == nil {
 		h += "." + strings.TrimSpace(string(b))
+	}
+	if ns, err := os.Readlink("/proc/self/ns/pid"); err == nil {
+		h += "." + ns
 	}
 	h = strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
@@ -427,18 +479,56 @@ func oomKills(events string) int64 {
 
 // Kill kills the container (the runtime kills its whole cgroup, so nothing
 // that left the adapter's process group survives) and removes it. It is
-// safe to call from a signal handler with a nil cmd.
+// safe to call from a signal handler with a nil cmd. Then the runtime
+// client may still be creating the container (the signal came just after
+// Start), so Kill(nil) kills the client, waits for it to exit, and runs
+// rm --force once more.
 func (c *Container) Kill(cmd *exec.Cmd) {
+	pid := 0
 	c.mu.Lock()
 	name := c.name
 	c.name = ""
-	c.mu.Unlock()
-	if name != "" {
-		c.exec("kill", "--signal", "KILL", name)
-		c.exec("rm", "--force", name)
+	if cmd == nil {
+		c.closed = true
 	}
-	if cmd != nil && cmd.Process != nil {
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if cmd == nil || cmd == c.cmd {
+		pid = c.pid
+		c.cmd, c.pid = nil, 0
+	} else if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
+	c.mu.Unlock()
+	if pid > 0 {
+		syscall.Kill(-pid, syscall.SIGKILL)
+	}
+	if name == "" {
+		return
+	}
+	c.cleanup("kill", "--signal", "KILL", name)
+	c.cleanup("rm", "--force", name)
+	if cmd == nil && pid > 0 {
+		waitGone(pid, runtimeTimeout)
+		c.cleanup("rm", "--force", name)
+	}
+}
+
+// cleanup runs a runtime call and logs a failure (rm of a container that
+// never existed is not one).
+func (c *Container) cleanup(args ...string) {
+	out, err := c.exec(args...)
+	if err != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
+		logf(fmt.Sprintf("sandbox: %s %s: %v: %s", c.Runtime, strings.Join(args, " "), err, strings.TrimSpace(string(out))))
+	}
+}
+
+// waitGone reaps pid, waiting up to d. Only the signal handler uses it: the
+// harness exits next, so taking the runner's Wait does not matter.
+func waitGone(pid int, d time.Duration) {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		var ws syscall.WaitStatus
+		if p, err := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil); p == pid || err != nil {
+			return
+		}
 	}
 }
 

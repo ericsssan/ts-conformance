@@ -233,6 +233,7 @@ func TestLocalKillNil(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	l.Started(cmd)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	l.Kill(nil)
@@ -245,4 +246,44 @@ func TestLocalKillNil(t *testing.T) {
 		t.Error("HOME not removed")
 	}
 	l.Kill(nil) // nothing live: no panic
+}
+
+// TestKillStaleAndClosed: Kill of a stale command keeps the live HOME, and
+// after Kill(nil) Command refuses and the container's rm runs.
+func TestKillStaleAndClosed(t *testing.T) {
+	l := &Local{}
+	stale, err := l.Command([]string{"true"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Command([]string{"true"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	home := l.home
+	l.Kill(stale)
+	if _, err := os.Stat(home); err != nil {
+		t.Errorf("live HOME removed: %v", err)
+	}
+	os.RemoveAll(stale.Dir)
+	l.Kill(nil)
+	if _, err := os.Stat(home); err == nil {
+		t.Error("HOME kept after Kill(nil)")
+	}
+	if _, err := l.Command([]string{"true"}, nil); err == nil {
+		t.Error("Command after Kill(nil)")
+	}
+
+	var calls []string
+	c := &Container{Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1,
+		run: func(a ...string) ([]byte, error) { calls = append(calls, a[0]); return nil, nil }}
+	if _, err := c.Command([]string{"a"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.Kill(nil)
+	if strings.Join(calls, " ") != "kill rm" {
+		t.Errorf("calls %v", calls)
+	}
+	if _, err := c.Command([]string{"a"}, nil); err == nil {
+		t.Error("Command after Kill(nil)")
+	}
 }
