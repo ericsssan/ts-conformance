@@ -31,7 +31,7 @@ func TestFixtureCorpus(t *testing.T) {
 		recs = append(recs, string(b))
 	}
 	golden(t, "testdata/fixture/counts.golden.json", string(got)+"\n")
-	golden(t, "testdata/fixture/records.golden.jsonl", strings.Join(recs, ""))
+	golden(t, "testdata/fixture/records.golden.txt", strings.Join(recs, ""))
 
 	res, err := selfScore(filepath.Join(out, "types"))
 	if err != nil {
