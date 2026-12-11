@@ -18,6 +18,7 @@ func TestLayouts(t *testing.T) {
 	pro := &lock.Lock{Tag: "v7.1-rc", Commit: a, Layout: lock.LayoutPromoted, Suites: []string{"compiler"}}
 
 	if got, want := MainPatterns(sub), []string{
+		"/LICENSE.txt", "/ThirdPartyNoticeText.txt",
 		"/tsc/testdata/baselines/reference/submodule/compiler/*.types",
 		"/tsc/testdata/baselines/reference/submodule/compiler/*.errors.txt",
 	}; !reflect.DeepEqual(got, want) {
@@ -27,6 +28,7 @@ func TestLayouts(t *testing.T) {
 		t.Errorf("submodule test patterns %v", got)
 	}
 	if got, want := MainPatterns(pro), []string{
+		"/LICENSE.txt", "/ThirdPartyNoticeText.txt",
 		"/tsc/testdata/baselines/reference/compiler/*.types",
 		"/tsc/testdata/baselines/reference/compiler/*.errors.txt",
 		"/tsc/testdata/tests/cases/compiler/",
@@ -57,7 +59,9 @@ func promotedTree(t *testing.T) (*lock.Lock, string) {
 	l := &lock.Lock{Tag: "v7.1-test", Layout: lock.LayoutPromoted, Suites: []string{"compiler"}}
 	dir := filepath.Join(root, "typescript", "pending")
 	files := map[string]string{
-		"tsc/testdata/tests/cases/compiler/t.ts":            "let x = 1;\n",
+		"tsc/testdata/tests/cases/compiler/t.ts": "let x = 1;\n",
+		LicenseTxt:                               "Apache License\n",
+		NoticeTxt:                                "notices\n",
 		"tsc/testdata/baselines/reference/compiler/t.types": "//// [tests/cases/compiler/t.ts] ////\n\n=== t.ts ===\nlet x = 1;\n>x : number\n>1 : 1\n\n",
 	}
 	for p, s := range files {
@@ -195,6 +199,10 @@ func TestOpenRefusesRepoConfig(t *testing.T) {
 		"[include]\n\tpath = /tmp/other\n",
 		"[includeIf \"gitdir:/\"]\n\tpath = /tmp/other\n",
 		"[core]\n\tfsmonitor = /bin/true\n",
+		"[core]\n\tworktree = /elsewhere\n",
+		"[core]\n\tbare = true\n",
+		"[remote \"origin\"]\n\turl = https://example.invalid/x.git\n",
+		"[newfeature]\n\tcommand = /bin/true\n",
 	} {
 		l, root := promotedTree(t)
 		mainDir, _ := Dirs(l, root)
@@ -251,5 +259,17 @@ func TestCheckRootSymlink(t *testing.T) {
 	}
 	if err := checkRoot(link); err == nil || !strings.Contains(err.Error(), "is a symlink") {
 		t.Errorf("symlink root: %v", err)
+	}
+}
+
+func TestLicenseFiles(t *testing.T) {
+	l, root := promotedTree(t)
+	c, err := Open(l, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.LicenseFiles()
+	if err != nil || string(got[LicenseTxt]) != "Apache License\n" || string(got[NoticeTxt]) != "notices\n" {
+		t.Errorf("%q %v", got, err)
 	}
 }

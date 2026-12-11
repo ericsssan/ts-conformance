@@ -12,10 +12,11 @@ suites            = ["compiler", "conformance"]
 selfcheck_commit         = "1e4744d68260a7cb91b62b12edc3f6a2187faaf1"
 selfcheck_max_unanchored = 678
 selfcheck_max_misaligned = 3
-# sha256 of the reference archives built by `harness archive` at this pin
-# with go1.27.2 (gzip output is deterministic for one Go version, so rebuild
-# with the same Go to reproduce them). These are the trusted values:
-# `harness verify` hashes an archive and compares it with them before it
-# reads the manifest inside.
-inputs_sha256     = "8ce1efaf8d11e9fc38ce4ec917836ff49a20efa78d0196ec735011f12dd6b2e4"
-answers_sha256    = "b590ad7c024426116d1eea3cb907e746a09045a157cd200809aee4f4b398bb34"
+# sha256 of the uncompressed tar inside each reference archive built by
+# `harness archive` at this pin. The tar bytes depend only on the content,
+# not on the Go version (gzip is transport only and never hashed). These are
+# the trusted values: `harness verify` decompresses an archive under a size
+# cap and compares the tar's hash with them before it parses any header.
+# `harness archive --check` rebuilds both and compares; CI runs it.
+inputs_sha256     = "99d7cf37659423ae211ee294ddf172ee9c6d77418449d2178e4c9fb4d6aa5883"
+answers_sha256    = "52b1d83e5ac65f3b7ab01384be926cd66915307443284acbf11f23e3e5bff76d"
