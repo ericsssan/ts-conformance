@@ -27,12 +27,14 @@ func TestParse(t *testing.T) {
 		t.Error("placeholders")
 	}
 	for name, edit := range map[string][2]string{
-		"unknown key": {`lib = "own"`, "lib = \"own\"\nnetwork = \"on\""},
-		"kind":        {`"protocol"`, `"shell"`},
-		"repo":        {`https://github.com/o/x`, `http://evil/x`},
-		"lib":         {`lib = "own"`, `lib = "mine"`},
-		"baselines":   {`"protocol"`, `"baselines"`},
-		"image tag":   {`lib = "own"`, "lib = \"own\"\nimage = \"alpine:latest\""},
+		"unknown key":   {`lib = "own"`, "lib = \"own\"\nnetwork = \"on\""},
+		"kind":          {`"protocol"`, `"shell"`},
+		"repo":          {`https://github.com/o/x`, `http://evil/x`},
+		"lib":           {`lib = "own"`, `lib = "mine"`},
+		"baselines":     {`"protocol"`, `"baselines"`},
+		"image tag":     {`lib = "own"`, "lib = \"own\"\nimage = \"alpine:latest\""},
+		"short digest":  {`lib = "own"`, "lib = \"own\"\nimage = \"alpine@sha256:abc\""},
+		"digest in tag": {`lib = "own"`, "lib = \"own\"\nimage = \"alpine:x@sha256:\""},
 	} {
 		if _, err := Parse(strings.Replace(good, edit[0], edit[1], 1)); err == nil {
 			t.Errorf("%s accepted", name)

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -46,7 +47,9 @@ type Sandbox interface {
 // and there is no network, disk, process-count or filesystem isolation. It
 // is for debugging, never for publication.
 type Local struct {
+	mu   sync.Mutex // Kill may come from a signal handler
 	home string
+	cmd  *exec.Cmd
 }
 
 func (l *Local) Name() string       { return "local" }
@@ -60,23 +63,37 @@ func (l *Local) Command(argv, env []string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.home = home
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = home
 	cmd.Env = withHome(env, home)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	l.mu.Lock()
+	l.home, l.cmd = home, cmd
+	l.mu.Unlock()
 	return cmd, nil
 }
 
+// Kill kills cmd's process group, or with a nil cmd (a signal handler) the
+// live command's, and removes the temporary HOME. The group is never sent
+// the harness's SIGINT (Setpgid), so it must be killed here.
 func (l *Local) Kill(cmd *exec.Cmd) {
-	if cmd.Process != nil {
+	l.mu.Lock()
+	if cmd == nil {
+		cmd = l.cmd
+	}
+	if cmd == l.cmd {
+		l.cmd = nil
+	}
+	home := l.home
+	l.home = ""
+	l.mu.Unlock()
+	if cmd != nil && cmd.Process != nil {
 		// The negative pid is the whole process group. Processes that left
 		// the group survive this (README: local mode can leak processes).
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	if l.home != "" {
-		os.RemoveAll(l.home)
-		l.home = ""
+	if home != "" {
+		os.RemoveAll(home)
 	}
 }
 
@@ -122,7 +139,9 @@ type Container struct {
 	User string
 
 	// RunID labels every container of this harness process
-	// (ts-conformance-run=<RunID>) for Sweep; default: the harness's pid.
+	// (ts-conformance-run=<RunID>); default: a random nonce. Each container
+	// also carries this host's name, the harness's pid and start time, and
+	// its own creation time, for Sweep.
 	RunID string
 
 	mu   sync.Mutex // guards name: Kill may come from a signal handler
@@ -137,6 +156,11 @@ type Container struct {
 	run func(args ...string) ([]byte, error)
 }
 
+// runtimeTimeout bounds every runtime client call the harness makes besides
+// run, so a stalled daemon or a full pids.max cannot hold up a test past its
+// own timeout.
+const runtimeTimeout = 5 * time.Second
+
 func (c *Container) Name() string       { return c.Runtime }
 func (c *Container) SampleMemory() bool { return false }
 
@@ -144,8 +168,11 @@ func (c *Container) exec(args ...string) ([]byte, error) {
 	if c.run != nil {
 		return c.run(args...)
 	}
-	cmd := exec.Command(c.Runtime, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), runtimeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, c.Runtime, args...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	cmd.WaitDelay = time.Second
 	return cmd.CombinedOutput()
 }
 
@@ -177,8 +204,14 @@ func (c *Container) RunArgs(name string, argv, env []string) []string {
 		user = "65534:65534"
 	}
 	mem := strconv.FormatInt(c.MemoryBytes, 10)
-	a := []string{"run", "-i", "--rm", "--name", name,
+	// No --rm: the container must outlive an OOM kill until OOMKilled has
+	// read its state; Kill removes it, and Sweep any a dead harness left.
+	a := []string{"run", "-i", "--name", name,
 		"--label", runLabel + "=" + c.runID(),
+		"--label", hostLabel + "=" + hostID(),
+		"--label", pidLabel + "=" + strconv.Itoa(os.Getpid()),
+		"--label", startLabel + "=" + strconv.FormatInt(harnessStart.UnixNano(), 10),
+		"--label", createdLabel + "=" + strconv.FormatInt(time.Now().Unix(), 10),
 		// --init: a minimal init as pid 1 reaps zombies and forwards
 		// signals, so the adapter is not pid 1 with its special rules.
 		"--init",
@@ -231,11 +264,44 @@ func (c *Container) Command(argv, env []string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-const runLabel = "ts-conformance-run"
+const (
+	runLabel     = "ts-conformance-run"
+	hostLabel    = "ts-conformance-host"
+	pidLabel     = "ts-conformance-pid"
+	startLabel   = "ts-conformance-start"
+	createdLabel = "ts-conformance-created"
+	// sweepAge: Sweep leaves younger containers alone.
+	sweepAge = 10 * time.Minute
+)
+
+// harnessStart identifies this harness process together with its pid: a
+// later process that reuses the pid has another start time.
+var harnessStart = time.Now()
+
+// hostID names this host in labels: its hostname and, where there is one,
+// its machine id; only characters safe in a label value.
+func hostID() string {
+	h, _ := os.Hostname()
+	if b, err := os.ReadFile("/etc/machine-id"); err == nil {
+		h += "." + strings.TrimSpace(string(b))
+	}
+	h = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, h)
+	if h == "" {
+		h = "unknown"
+	}
+	return h
+}
 
 func (c *Container) runID() string {
 	if c.RunID == "" {
-		c.RunID = strconv.Itoa(os.Getpid())
+		var b [6]byte
+		rand.Read(b[:])
+		c.RunID = hex.EncodeToString(b[:])
 	}
 	return c.RunID
 }
@@ -250,7 +316,10 @@ func (c *Container) current() string {
 // cgroup file when the runtime runs on this host, else with /bin/cat inside
 // the container (by absolute path, so the adapter's PATH cannot put its own
 // cat first; the root file system is read-only). It fails once the
-// container is gone; callers then use the last count seen.
+// container is gone; callers then use the last count seen. The exec
+// fallback can also fail near the memory or pids limit (exec needs a new
+// process in the cgroup), so a request at the limit may miss its count;
+// OOMKilled still has the runtime's own OOMKilled state.
 func (c *Container) oomCount() (int64, bool) {
 	name := c.current()
 	if name == "" {
@@ -276,10 +345,22 @@ func (c *Container) oomCount() (int64, bool) {
 // hostCgroupEvents finds the container's memory.events on this host (cgroup
 // v2 on Linux, runtime on this host), or returns "-".
 func hostCgroupEvents(c *Container, name string) string {
-	out, err := c.exec("inspect", "--format", "{{.State.Pid}}", name)
-	pid := strings.TrimSpace(string(out))
+	out, err := c.exec("inspect", "--format", "{{.State.Pid}} {{.Id}}", name)
+	pid, id, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
 	if err != nil || pid == "" || pid == "0" {
 		return ""
+	}
+	return cgroupEventsFor(pid, id)
+}
+
+// cgroupEventsFor returns the memory.events of /proc/<pid>'s cgroup if that
+// cgroup path holds the container id, else "-". The pid is in the daemon's
+// pid namespace; when that is not this one (a daemon in a VM or another
+// namespace) /proc/<pid> is some other process, whose cgroup will not name
+// the container.
+func cgroupEventsFor(pid, id string) string {
+	if len(id) < 12 || strings.ContainsAny(pid, "/.") {
+		return "-"
 	}
 	b, err := os.ReadFile("/proc/" + pid + "/cgroup")
 	if err != nil {
@@ -287,6 +368,9 @@ func hostCgroupEvents(c *Container, name string) string {
 	}
 	for _, l := range strings.Split(string(b), "\n") {
 		if p, ok := strings.CutPrefix(l, "0::"); ok {
+			if !strings.Contains(p, id) {
+				return "-"
+			}
 			f := path.Join("/sys/fs/cgroup", path.Clean("/"+p), "memory.events")
 			if _, err := os.Stat(f); err == nil {
 				return f
@@ -304,7 +388,7 @@ func (c *Container) BeginRequest() {
 }
 
 // Watch samples the count about once a second while a request runs, so a
-// kill is still seen after the container (--rm) is gone.
+// kill is still seen if the container is gone.
 func (c *Container) Watch() {
 	if time.Since(c.lastWatch) < time.Second {
 		return
@@ -359,27 +443,39 @@ func (c *Container) Kill(cmd *exec.Cmd) {
 }
 
 // Sweep removes containers left by earlier harness processes that died
-// without cleaning up (SIGKILL, crash): every container labelled
-// ts-conformance-run whose harness pid (in its name) is not alive. A
-// concurrent run on this host keeps its containers.
-func Sweep(runtime string) {
-	c := &Container{Runtime: runtime}
-	out, err := c.exec("ps", "-a", "--filter", "label="+runLabel, "--format", "{{.Names}}")
+// without cleaning up (SIGKILL, crash). It removes a container labelled
+// ts-conformance-run only if its host label is this host, its harness pid is
+// not alive here, its harness start time is not this process's, and it was
+// created more than sweepAge ago. Containers of runs on other hosts sharing
+// the daemon (CI jobs on one docker.sock, a remote DOCKER_HOST) and of live
+// or recent runs are left alone.
+func Sweep(runtime string) { sweep(&Container{Runtime: runtime}, time.Now()) }
+
+func sweep(c *Container, now time.Time) {
+	out, err := c.exec("ps", "-a", "--filter", "label="+runLabel, "--format",
+		`{{.Names}} {{.Label "`+hostLabel+`"}} {{.Label "`+pidLabel+`"}} {{.Label "`+startLabel+`"}} {{.Label "`+createdLabel+`"}}`)
 	if err != nil {
 		return
 	}
-	for _, n := range strings.Fields(string(out)) {
-		rest, ok := strings.CutPrefix(n, "ts-conformance-")
-		pid, _, ok2 := strings.Cut(rest, "-")
-		p, err := strconv.Atoi(pid)
-		if !ok || !ok2 || err != nil || p <= 0 {
+	host, self := hostID(), strconv.FormatInt(harnessStart.UnixNano(), 10)
+	for _, l := range strings.Split(string(out), "\n") {
+		f := strings.Fields(l)
+		if len(f) != 5 || !strings.HasPrefix(f[0], "ts-conformance-") || f[1] != host || f[3] == self {
 			continue
 		}
-		if p != os.Getpid() && syscall.Kill(p, 0) == syscall.ESRCH {
-			c.exec("rm", "--force", n)
+		p, err1 := strconv.Atoi(f[2])
+		created, err2 := strconv.ParseInt(f[4], 10, 64)
+		if err1 != nil || err2 != nil || p <= 0 || now.Sub(time.Unix(created, 0)) < sweepAge {
+			continue
+		}
+		if p != os.Getpid() && pidDead(p) {
+			c.exec("rm", "--force", f[0])
 		}
 	}
 }
+
+// pidDead reports whether no process has pid p; tests replace it.
+var pidDead = func(p int) bool { return syscall.Kill(p, 0) == syscall.ESRCH }
 
 // Available returns the first of docker and podman whose server answers
 // within a few seconds, or "".

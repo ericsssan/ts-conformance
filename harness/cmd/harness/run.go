@@ -33,8 +33,12 @@ type RunSummary struct {
 	Kind       string `json:"kind"`
 	// Sandbox is "docker", "podman" or "local". Local results apply the
 	// timeout and output caps only and are for debugging, not publication.
-	Sandbox           string         `json:"sandbox"`
-	DebugOnly         bool           `json:"debug_only"`
+	Sandbox   string `json:"sandbox"`
+	DebugOnly bool   `json:"debug_only"`
+	// Image is the container image; ImagePin is "digest", or "unpinned"
+	// when --unpinned-image allowed a tag (debugging only).
+	Image             string         `json:"image,omitempty"`
+	ImagePin          string         `json:"image_pin,omitempty"`
 	Tag               string         `json:"typescript_tag"`
 	Commit            string         `json:"typescript_commit"`
 	ParserVersion     string         `json:"parser_version"`
@@ -208,7 +212,7 @@ func (s *runSink) run(qs []reference.Query) error {
 
 // sandboxFor picks the sandbox: a container when a runtime is available
 // (or asked for), local only when asked for.
-func sandboxFor(mode, runtime, image string, ad *adapter.Adapter, build string, lim config.Limits) (runner.Sandbox, error) {
+func sandboxFor(mode, runtime, image string, unpinned bool, ad *adapter.Adapter, build string, lim config.Limits) (runner.Sandbox, error) {
 	switch mode {
 	case "local":
 		logf("harness run: LOCAL MODE: timeout and output caps only; no network, disk, process-count or filesystem isolation, and processes that leave the adapter's process group can outlive the run. Debugging only, never for publication.")
@@ -228,6 +232,12 @@ func sandboxFor(mode, runtime, image string, ad *adapter.Adapter, build string, 
 	if image == "" {
 		return nil, errors.New("run: no container image (set image in adapter.toml or pass --image)")
 	}
+	if !adapter.PinnedImage(image) {
+		if !unpinned {
+			return nil, fmt.Errorf("run: image %s is not pinned by digest (name@sha256:<64 hex>); pass --unpinned-image for a debugging run", safetext.Quote(image))
+		}
+		logf("harness run: image " + safetext.Quote(image) + " is not pinned by digest: debugging only")
+	}
 	runner.Sweep(runtime)
 	c := &runner.Container{Runtime: runtime, Image: image, MemoryBytes: lim.MemoryBytes, DiskBytes: lim.DiskBytes, Pids: lim.Pids,
 		Mounts: []runner.Mount{{Host: build, Container: "/adapter"}}}
@@ -236,6 +246,7 @@ func sandboxFor(mode, runtime, image string, ad *adapter.Adapter, build string, 
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	var unpinned bool
 	var lockPath, configPath, out, filter, name, adaptersDir, buildDir, sandbox, runtime, image, baselines string
 	fs.StringVar(&lockPath, "lock", "corpus.lock", "path to corpus.lock")
 	fs.StringVar(&configPath, "config", "harness.toml", "path to harness.toml")
@@ -247,6 +258,7 @@ func cmdRun(args []string) error {
 	fs.StringVar(&sandbox, "sandbox", "container", "container (docker or podman, DESIGN.md 3.2) or local (debugging only)")
 	fs.StringVar(&runtime, "runtime", "", "docker or podman (default: the first that answers)")
 	fs.StringVar(&image, "image", "", "container image (default: adapter.toml image)")
+	fs.BoolVar(&unpinned, "unpinned-image", false, "accept an --image not pinned by digest (debugging only; recorded as unpinned)")
 	fs.StringVar(&baselines, "baselines", "", "baselines adapters: a directory the checker already wrote <suite>/<variant>.types into; without it the harness runs the checker UNSANDBOXED on the host, debugging only, and only with an explicit --sandbox local")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -289,25 +301,21 @@ func cmdRun(args []string) error {
 		if buildDir, err = filepath.Abs(buildDir); err != nil {
 			return err
 		}
-		sb, err := sandboxFor(sandbox, runtime, image, ad, buildDir, cfg.Limits)
+		sb, err := sandboxFor(sandbox, runtime, image, unpinned, ad, buildDir, cfg.Limits)
 		if err != nil {
 			return err
 		}
 		sum.Sandbox, sum.DebugOnly = sb.Name(), sb.Name() == "local"
-		// On SIGINT or SIGTERM kill the container before exiting, so no
-		// adapter outlives the run (Sweep removes any a SIGKILL leaves).
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-		defer signal.Stop(sig)
-		go func() {
-			s, ok := <-sig
-			if !ok {
-				return
+		if c, ok := sb.(*runner.Container); ok {
+			sum.Image, sum.ImagePin = c.Image, "digest"
+			if !adapter.PinnedImage(c.Image) {
+				sum.ImagePin, sum.DebugOnly = "unpinned", true
 			}
-			sb.Kill(nil)
-			logf("harness run: " + s.String() + ": adapter killed")
-			os.Exit(130)
-		}()
+		}
+		// On SIGINT or SIGTERM kill the adapter before exiting, so none
+		// outlives the run (Sweep removes any a SIGKILL leaves).
+		stop := onSignal(func() { sb.Kill(nil) })
+		defer stop()
 		buildVar, path := "/adapter", "/adapter/bin:/usr/local/bin:/usr/bin:/bin"
 		if sum.DebugOnly {
 			buildVar, path = buildDir, filepath.Join(buildDir, "bin")+":/usr/bin:/bin"
@@ -332,6 +340,9 @@ func cmdRun(args []string) error {
 		}
 		sum.Sandbox, sum.DebugOnly = ba.sandbox, ba.sandbox != "container"
 		ans = ba
+		// os.Exit skips deferred calls: remove the temporary output here.
+		stop := onSignal(ba.close)
+		defer stop()
 	}
 	defer ans.close()
 	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum,
@@ -370,6 +381,32 @@ func cmdRun(args []string) error {
 		return errors.New("partial run (--filter): numbers are for debugging only")
 	}
 	return nil
+}
+
+// onSignal runs cleanup and exits 128+signal (130 on SIGINT, 143 on
+// SIGTERM) when one of them arrives, since os.Exit skips deferred cleanup.
+// The returned func stops watching.
+func onSignal(cleanup func()) func() {
+	sig := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case s := <-sig:
+			cleanup()
+			logf("harness run: " + s.String() + ": cleaned up")
+			os.Exit(exitCode(s))
+		case <-done:
+		}
+	}()
+	return func() { signal.Stop(sig); close(done) }
+}
+
+func exitCode(s os.Signal) int {
+	if n, ok := s.(syscall.Signal); ok {
+		return 128 + int(n)
+	}
+	return 1
 }
 
 func writeJSON(path string, v any) error {
@@ -446,6 +483,9 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 			return nil, err
 		}
 		b.tmp, b.dir, b.sandbox = tmp, tmp, "local"
+		// A signal during the tool's run must not leave tmp behind.
+		stop := onSignal(func() { os.RemoveAll(tmp) })
+		defer stop()
 		vars := map[string]string{"{build}": build, "{tests}": co.TestsDir, "{out}": tmp}
 		argv, err := ad.Argv(vars)
 		if err != nil {

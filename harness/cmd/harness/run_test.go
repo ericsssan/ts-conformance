@@ -4,9 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
+	"github.com/ericsssan/ts-conformance/harness/internal/config"
 	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
 	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 	"github.com/ericsssan/ts-conformance/harness/internal/score"
@@ -91,5 +93,23 @@ func TestRepoAdapters(t *testing.T) {
 		if _, err := adapter.Load("../../../adapters", n); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// TestImagePin: an image without a digest is refused unless
+// --unpinned-image is given.
+func TestImagePin(t *testing.T) {
+	ad := &adapter.Adapter{Name: "x"}
+	lim := config.Limits{MemoryBytes: 1, DiskBytes: 1, Pids: 1}
+	for _, img := range []string{"alpine:latest", "alpine@sha256:abc", "alpine@sha256:" + strings.Repeat("G", 64)} {
+		if _, err := sandboxFor("container", "docker", img, false, ad, "/b", lim); err == nil || !strings.Contains(err.Error(), "pinned") {
+			t.Errorf("%s: %v", img, err)
+		}
+	}
+	if !adapter.PinnedImage("alpine@sha256:" + strings.Repeat("a", 64)) {
+		t.Error("pinned image refused")
+	}
+	if exitCode(syscall.SIGTERM) != 143 || exitCode(os.Interrupt) != 130 {
+		t.Error("exit codes")
 	}
 }

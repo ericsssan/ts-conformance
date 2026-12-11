@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +18,15 @@ func TestContainerArgs(t *testing.T) {
 	}
 	a := strings.Join(c.RunArgs("n1", []string{"/adapter/run", "--x"}, []string{"PATH=/bin", "HOME=/Users/me"}), " ")
 	for _, want := range []string{"--network none", "--read-only", "--memory 1073741824 --memory-swap 1073741824",
-		"--pids-limit 64", "run -i --rm --name n1 --label ts-conformance-run=", "--init", "--ipc none", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 65534:65534",
+		"--pids-limit 64", "run -i --name n1 --label ts-conformance-run=", "--label ts-conformance-host=", "--label ts-conformance-pid=", "--label ts-conformance-start=", "--label ts-conformance-created=", "--init", "--ipc none", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 65534:65534",
 		"--tmpfs /work:rw,exec,nosuid,nodev,size=1048576,mode=1777", "type=bind,src=/h/build,dst=/adapter,ro",
 		"--env PATH=/bin --env HOME=/work", "-- alpine:latest /adapter/run --x"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
 		}
+	}
+	if strings.Contains(a, "--rm") {
+		t.Error("--rm would remove an OOM-killed container before its state is read")
 	}
 	if strings.Contains(a, "/Users/me") {
 		t.Error("caller's HOME passed into the container")
@@ -78,7 +82,7 @@ func TestContainerOOMBase(t *testing.T) {
 	}
 	count = "oom_kill 2\n"
 	c.Watch()
-	gone = true // removed by --rm: the last count seen still tells
+	gone = true // removed by now: the last count seen still tells
 	if !c.OOMKilled() {
 		t.Error("oom kill during this request missed")
 	}
@@ -169,4 +173,76 @@ done`
 	if o.Status != "oom" {
 		t.Errorf("oom: %+v", o)
 	}
+}
+
+// TestSweep: only an old container of a dead harness on this host, from
+// another harness start, is removed; foreign-host, young, live and this
+// process's containers stay.
+func TestSweep(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	old, young := "999000", "999900"
+	host, self := hostID(), strconv.FormatInt(harnessStart.UnixNano(), 10)
+	ps := strings.Join([]string{
+		"ts-conformance-a-1 " + host + " 41 7 " + old,            // removed
+		"ts-conformance-b-1 otherhost 41 7 " + old,               // other host
+		"ts-conformance-c-1 " + host + " 41 7 " + young,          // young
+		"ts-conformance-d-1 " + host + " 42 7 " + old,            // pid alive
+		"ts-conformance-e-1 " + host + " 41 " + self + " " + old, // this process
+		"ts-conformance-f-1 " + host + " 41 7",                   // no created label
+		"other-g " + host + " 41 7 " + old,
+	}, "\n")
+	defer func(f func(int) bool) { pidDead = f }(pidDead)
+	pidDead = func(p int) bool { return p == 41 }
+	var rm []string
+	c := &Container{Runtime: "docker", run: func(a ...string) ([]byte, error) {
+		switch a[0] {
+		case "ps":
+			return []byte(ps), nil
+		case "rm":
+			rm = append(rm, a[len(a)-1])
+		}
+		return nil, nil
+	}}
+	sweep(c, now)
+	if !slices.Equal(rm, []string{"ts-conformance-a-1"}) {
+		t.Errorf("removed %q", rm)
+	}
+}
+
+// TestCgroupEventsFor: a /proc/<pid>/cgroup whose path does not name the
+// container (pid from another namespace) is not used.
+func TestCgroupEventsFor(t *testing.T) {
+	pid := strconv.Itoa(os.Getpid())
+	if got := cgroupEventsFor(pid, strings.Repeat("ab", 32)); got != "-" {
+		t.Errorf("own cgroup accepted for a container: %q", got)
+	}
+	if cgroupEventsFor("../1", strings.Repeat("ab", 32)) != "-" || cgroupEventsFor(pid, "x") != "-" {
+		t.Error("bad pid or id accepted")
+	}
+}
+
+// TestLocalKillNil: Kill(nil), as from a signal handler, kills the live
+// command's process group and removes its HOME.
+func TestLocalKillNil(t *testing.T) {
+	l := &Local{}
+	cmd, err := l.Command([]string{"/bin/sh", "-c", "sleep 60 & wait"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := l.home
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	l.Kill(nil)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("process group not killed")
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Error("HOME not removed")
+	}
+	l.Kill(nil) // nothing live: no panic
 }

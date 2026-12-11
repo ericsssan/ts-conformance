@@ -93,7 +93,7 @@ func Parse(src string) (*Adapter, error) {
 	case a.Lib != "typescript" && a.Lib != "own":
 		return nil, fmt.Errorf("adapter.toml: lib must be \"typescript\" or \"own\"")
 	}
-	if a.Kind == KindProtocol && a.Image != "" && !strings.Contains(a.Image, "@sha256:") {
+	if a.Kind == KindProtocol && a.Image != "" && !PinnedImage(a.Image) {
 		// A tag can move; the run must be reproducible (DESIGN.md 3.2).
 		return nil, fmt.Errorf("adapter.toml: image must be pinned by digest (name@sha256:...)")
 	}
@@ -146,3 +146,9 @@ func (a *Adapter) IsPlaceholder(t string) bool {
 	}
 	return false
 }
+
+var pinnedRE = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
+
+// PinnedImage reports whether image is pinned by digest: name@sha256:
+// followed by 64 lowercase hex digits.
+func PinnedImage(image string) bool { return pinnedRE.MatchString(image) }
