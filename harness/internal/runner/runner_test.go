@@ -113,7 +113,9 @@ func TestOK(t *testing.T) {
 		if o.Status != "ok" || *o.Answers["q1"].Type != "T:x" || *o.Answers["q2"].Type != "T:1" {
 			t.Fatalf("%+v", o)
 		}
-		if string(o.Stderr) != "eeeeeeeeee" {
+		// stderr is drained concurrently, so a test may see none of its
+		// own yet, but never more than the cap.
+		if len(o.Stderr) > 10 || strings.Trim(string(o.Stderr), "e") != "" {
 			t.Errorf("stderr not capped per test: %q", o.Stderr)
 		}
 	}
@@ -226,5 +228,23 @@ func TestLimitsFrom(t *testing.T) {
 	l := LimitsFrom(config.Limits{TimeoutSeconds: 30, MemoryBytes: 4 << 30, StdoutBytes: 64 << 20, StdoutLineBytes: 1 << 20, StderrBytes: 1 << 20})
 	if l.Timeout != 30*time.Second || l.MemoryBytes != 4<<30 || l.LineBytes != 1<<20 {
 		t.Errorf("%+v", l)
+	}
+}
+
+func TestCapBuffer(t *testing.T) {
+	c := &capBuffer{max: 4}
+	if n, err := c.Write([]byte("abc")); n != 3 || err != nil {
+		t.Fatal(n, err)
+	}
+	if n, _ := c.Write([]byte("defgh")); n != 5 {
+		t.Error("short write would stall the drain")
+	}
+	if string(c.bytes()) != "abcd" {
+		t.Errorf("%q", c.bytes())
+	}
+	c.reset()
+	c.Write([]byte("xy"))
+	if string(c.bytes()) != "xy" {
+		t.Errorf("after reset %q", c.bytes())
 	}
 }

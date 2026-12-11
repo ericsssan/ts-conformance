@@ -13,7 +13,8 @@
 //   - stdout: at most StdoutBytes per test and LineBytes per line, counted
 //     by the harness as it reads;
 //   - stderr: the first StderrBytes per test are kept for the log, the rest
-//     is read and dropped.
+//     is read and dropped. stderr is drained concurrently, so which test a
+//     line written just before a reply is filed under is best effort.
 //
 // After any limit, a protocol error or a crash the adapter is killed and
 // started again for the next test. The command is an argv list run without
