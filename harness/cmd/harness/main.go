@@ -6,6 +6,7 @@
 //	harness archive --out DIR             build the inputs and answers archives
 //	harness archive --check               rebuild in memory, compare with corpus.lock
 //	harness verify --inputs F --answers F check archives against corpus.lock
+//	harness run --adapter NAME --out DIR  run an adapter, score it, self-check
 package main
 
 import (
@@ -45,6 +46,8 @@ func main() {
 		err = cmdArchive(args)
 	case "verify":
 		err = cmdVerify(args)
+	case "run":
+		err = cmdRun(args)
 	default:
 		usage()
 	}
@@ -55,7 +58,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: harness fetch|reference|selfcheck|archive|verify [--lock corpus.lock] [--config harness.toml] [--out DIR] [--filter GLOB] [--inputs F --answers F]")
+	fmt.Fprintln(os.Stderr, "usage: harness fetch|reference|selfcheck|archive|verify|run [--lock corpus.lock] [--config harness.toml] [--out DIR] [--filter GLOB] [--inputs F --answers F]")
 	os.Exit(2)
 }
 

@@ -1,28 +1,26 @@
-// Package runner drives one adapter over the protocol of DESIGN.md 3.2 in
-// local (non-container) mode: the harness starts the adapter once, writes
-// one JSON request line per test variant to its stdin and reads one JSON
-// reply line from its stdout.
+// Package runner drives one adapter over the protocol of DESIGN.md 3.2: the
+// harness starts the adapter once, writes one JSON request line per test
+// variant to its stdin and reads one JSON reply line from its stdout.
 //
+// The adapter is started by a Sandbox: a Container (docker or podman with
+// --network none, read-only mounts, cgroup memory and pids limits, tmpfs
+// scratch; killing it kills its whole cgroup) or Local (debugging only).
 // Limits are enforced from outside the adapter, per test:
 //
-//   - timeout: the adapter runs in its own process group, and on timeout the
-//     whole group gets SIGKILL;
-//   - memory: the resident set of the process group is sampled and the group
-//     is killed when it passes the cap. This is a local approximation; the
-//     container's cgroup memory.max is the enforced cap (slice 3b);
+//   - timeout: the container, or locally the process group, is killed;
+//   - memory: the container's cgroup memory.max; locally the process
+//     group's resident set is sampled, an approximation;
 //   - stdout: at most StdoutBytes per test and LineBytes per line, counted
-//     by the harness as it reads;
+//     by the harness as it reads; output after a reply is never read as the
+//     next reply;
 //   - stderr: the first StderrBytes per test are kept for the log, the rest
 //     is read and dropped. stderr is drained concurrently, so which test a
 //     line written just before a reply is filed under is best effort.
 //
 // After any limit, a protocol error or a crash the adapter is killed and
-// started again for the next test. The command is an argv list run without
-// a shell, and options reach the adapter only as JSON string values.
-//
-// Local mode applies no network, disk or process-count limit and no
-// filesystem isolation; results from it are for debugging, not publication
-// (DESIGN.md 3.2).
+// started again for the next test, up to MaxConsecutiveFailures in a row.
+// The command is an argv list run without a shell, and options reach the
+// adapter only as JSON string values, checked against an option table.
 package runner
 
 import (
@@ -32,12 +30,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/config"
@@ -51,7 +47,16 @@ type Limits struct {
 	StdoutBytes int64
 	LineBytes   int64
 	StderrBytes int64
+	// MaxConsecutiveFailures stops the run after this many tests in a row
+	// end with the adapter killed (crash, timeout, oom, output-limit,
+	// protocol-error), instead of restarting it for every remaining test.
+	// 0 means no limit.
+	MaxConsecutiveFailures int
 }
+
+// ErrTooManyFailures is returned by Run, with the outcome of the test that
+// reached Limits.MaxConsecutiveFailures.
+var ErrTooManyFailures = errors.New("runner: too many consecutive adapter failures")
 
 // Request is one protocol request (DESIGN.md 3.2).
 type Request struct {
@@ -117,8 +122,8 @@ func ValidateRequest(r *Request) error {
 		if !optionName.MatchString(k) {
 			return fmt.Errorf("%s: bad option name %q", r.Test, k)
 		}
-		if strings.ContainsAny(v, "\x00\r\n") || len(v) > 4096 {
-			return fmt.Errorf("%s: bad value for option %s", r.Test, k)
+		if err := checkOption(k, v); err != nil {
+			return fmt.Errorf("%s: %w", r.Test, err)
 		}
 	}
 	for _, f := range r.Files {
@@ -159,10 +164,14 @@ func CheckPath(p string) error {
 // Runner holds one adapter process, restarted as needed.
 type Runner struct {
 	argv   []string
-	dir    string
 	env    []string
 	lim    Limits
+	sb     Sandbox
 	sample func(pgid int) (int64, error)
+	fails  int
+	// Restarts counts adapter restarts, LeftoverRestarts those caused by
+	// output the adapter wrote after its reply.
+	Restarts, LeftoverRestarts int
 
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -171,26 +180,30 @@ type Runner struct {
 	exited chan struct{}
 }
 
-// New returns a runner for the adapter command argv (no shell), run in dir
-// with exactly the environment env.
-func New(argv []string, dir string, env []string, lim Limits) (*Runner, error) {
+// New returns a runner for the adapter command argv (no shell), started by
+// sb (nil: Local) with exactly the environment env plus a fresh HOME.
+func New(argv []string, sb Sandbox, env []string, lim Limits) (*Runner, error) {
 	if len(argv) == 0 {
 		return nil, errors.New("runner: empty adapter command")
 	}
 	if lim.Timeout <= 0 || lim.MemoryBytes <= 0 || lim.StdoutBytes <= 0 || lim.LineBytes <= 0 || lim.StderrBytes < 0 {
 		return nil, fmt.Errorf("runner: bad limits %+v", lim)
 	}
-	return &Runner{argv: argv, dir: dir, env: env, lim: lim, sample: groupRSS}, nil
+	if sb == nil {
+		sb = &Local{}
+	}
+	return &Runner{argv: argv, env: env, lim: lim, sb: sb, sample: groupRSS}, nil
 }
 
 func (r *Runner) start() error {
-	cmd := exec.Command(r.argv[0], r.argv[1:]...)
-	cmd.Dir = r.dir
-	cmd.Env = r.env
-	if cmd.Env == nil {
-		cmd.Env = []string{}
+	env := r.env
+	if env == nil {
+		env = []string{}
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd, err := r.sb.Command(r.argv, env)
+	if err != nil {
+		return err
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -204,8 +217,10 @@ func (r *Runner) start() error {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
+		r.sb.Kill(cmd)
 		return fmt.Errorf("runner: start %s: %w", r.argv[0], err)
 	}
+	r.sb.Started(cmd)
 	r.cmd, r.stdin = cmd, in
 	r.stdout = bufio.NewReaderSize(out, 64<<10)
 	r.stderr = &capBuffer{max: r.lim.StderrBytes}
@@ -226,13 +241,11 @@ func (r *Runner) kill() {
 	if r.cmd == nil {
 		return
 	}
-	// The negative pid is the whole process group, so children the adapter
-	// started die too (unless they left the group; the container's cgroup
-	// kill covers that in 3b).
-	syscall.Kill(-r.cmd.Process.Pid, syscall.SIGKILL)
+	r.sb.Kill(r.cmd)
 	r.stdin.Close()
 	r.cmd.Wait()
 	r.cmd = nil
+	r.Restarts++
 }
 
 type readResult struct {
@@ -257,12 +270,32 @@ func (r *Runner) Run(req *Request) (*Outcome, error) {
 	for i, q := range req.Queries {
 		ids[i] = q.ID
 	}
+	if r.cmd != nil && r.stdout.Buffered() > 0 {
+		// Output after the last reply: it would be read as this test's
+		// reply, so start a fresh adapter instead.
+		r.kill()
+		r.LeftoverRestarts++
+	}
 	if r.cmd == nil {
 		if err := r.start(); err != nil {
 			return nil, err
 		}
 	}
 	r.stderr.reset()
+	r.sb.BeginRequest()
+	o := r.run(req, line, ids)
+	if o.Status == score.StatusOK || adapterStatuses[o.Status] && o.Status != score.StatusCrash {
+		r.fails = 0
+		return o, nil
+	}
+	r.fails++
+	if r.lim.MaxConsecutiveFailures > 0 && r.fails >= r.lim.MaxConsecutiveFailures {
+		return o, fmt.Errorf("%w (%d in a row, last %s)", ErrTooManyFailures, r.fails, o.Status)
+	}
+	return o, nil
+}
+
+func (r *Runner) run(req *Request, line []byte, ids []string) *Outcome {
 
 	done := make(chan readResult, 1)
 	go func() {
@@ -278,33 +311,53 @@ func (r *Runner) Run(req *Request) (*Outcome, error) {
 	defer timer.Stop()
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
-	fail := func(status, detail string) (*Outcome, error) {
+	fail := func(status, detail string) *Outcome {
 		r.kill()
 		<-done
-		return r.outcome(ids, status, detail), nil
+		return r.outcome(ids, status, detail)
 	}
 	for {
 		select {
 		case <-timer.C:
+			if r.sb.OOMKilled() {
+				return fail(score.StatusOOM, "killed by the memory cap (cgroup memory.max)")
+			}
 			return fail(score.StatusTimeout, fmt.Sprintf("no reply within %v", r.lim.Timeout))
 		case <-tick.C:
+			if !r.sb.SampleMemory() {
+				r.sb.Watch()
+				continue
+			}
 			if rss, err := r.sample(r.cmd.Process.Pid); err == nil && rss > r.lim.MemoryBytes {
 				return fail(score.StatusOOM, fmt.Sprintf("resident set %d bytes over the %d cap", rss, r.lim.MemoryBytes))
 			}
 		case res := <-done:
 			if errors.Is(res.err, errOutputLimit) {
 				r.kill()
-				return r.outcome(ids, score.StatusOutputLimit, res.err.Error()), nil
+				return r.outcome(ids, score.StatusOutputLimit, res.err.Error())
 			}
 			if res.err != nil {
+				status, detail := score.StatusCrash, "adapter gave no reply: "+res.err.Error()
+				// Let the process finish exiting so the runtime can say
+				// whether its cgroup ran out of memory.
+				select {
+				case <-r.exited:
+				case <-time.After(2 * time.Second):
+				}
+				if r.sb.OOMKilled() {
+					status, detail = score.StatusOOM, "killed by the memory cap (cgroup memory.max)"
+				}
 				r.kill()
-				return r.outcome(ids, score.StatusCrash, "adapter gave no reply: "+res.err.Error()), nil
+				return r.outcome(ids, status, detail)
 			}
 			o, ok := r.parse(req.Test, ids, res.line)
+			if ok && r.stdout.Buffered() > 0 {
+				o, ok = r.outcome(ids, score.StatusProtocolError, "output after the reply line"), false
+			}
 			if !ok {
 				r.kill()
 			}
-			return o, nil
+			return o
 		}
 	}
 }
@@ -417,14 +470,15 @@ func groupRSS(pgid int) (int64, error) {
 	return total, nil
 }
 
-// Env returns the minimal environment an adapter gets locally: PATH and
-// HOME only, never the caller's whole environment.
-func Env() []string {
-	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LC_ALL=C"}
+// Env returns the minimal environment an adapter gets: PATH and LC_ALL,
+// never the caller's whole environment. The sandbox adds a fresh HOME.
+func Env(path string) []string {
+	return []string{"PATH=" + path, "LC_ALL=C"}
 }
 
 // LimitsFrom converts harness.toml limits.
 func LimitsFrom(c config.Limits) Limits {
 	return Limits{Timeout: time.Duration(c.TimeoutSeconds) * time.Second, MemoryBytes: c.MemoryBytes,
-		StdoutBytes: c.StdoutBytes, LineBytes: c.StdoutLineBytes, StderrBytes: c.StderrBytes}
+		StdoutBytes: c.StdoutBytes, LineBytes: c.StdoutLineBytes, StderrBytes: c.StderrBytes,
+		MaxConsecutiveFailures: int(c.MaxConsecutiveFailures)}
 }
