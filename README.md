@@ -20,7 +20,7 @@ Results will be refreshed weekly by CI against a pinned TypeScript release and p
 
 - [docs/DESIGN.md](docs/DESIGN.md): reference data, adapter protocol, metrics, CI, site, limitations.
 - [docs/CHECKERS.md](docs/CHECKERS.md): how tsgo produces its baselines, and which checkers can be compared and on what.
-- The Roadmap issue tracks milestones M1 to M4.
+- [Roadmap (#5)](https://github.com/ericsssan/ts-conformance/issues/5) tracks milestones M1 to M4.
 
 ## Disclosure
 

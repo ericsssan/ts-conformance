@@ -296,4 +296,4 @@ Open an issue with the checker's repository, how to get a type per expression fr
 - **M3**: weekly CI and the GitHub Pages site. Tier 2 required.
 - **M4**: per-category breakdowns and history charts.
 
-Tracking: the Roadmap issue in this repository.
+Tracking: [Roadmap, #5](https://github.com/ericsssan/ts-conformance/issues/5).
