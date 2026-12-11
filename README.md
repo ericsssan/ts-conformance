@@ -16,7 +16,15 @@ Results will be refreshed weekly by CI against a pinned TypeScript release and p
 
 ## Status
 
-**Design stage.** Nothing is built or measured yet, and there are no results.
+**Building M1.** The harness can fetch the pinned corpus, parse tsgo's `.types` baselines into tier 1 reference records and run the tier 1 self-check. No checker is scored yet, and there are no results.
+
+```sh
+go build -o harness/harness ./harness/cmd/harness
+harness/harness fetch                         # shallow, sparse checkout into ~/.cache/ts-conformance
+harness/harness selfcheck --out /tmp/ref      # reference records + counts, scored against themselves
+```
+
+See [harness/README.md](harness/README.md).
 
 - [docs/DESIGN.md](docs/DESIGN.md): reference data, adapter protocol, metrics, CI, site, limitations.
 - [docs/CHECKERS.md](docs/CHECKERS.md): how tsgo produces its baselines, and which checkers can be compared and on what.

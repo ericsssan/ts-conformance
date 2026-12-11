@@ -1,0 +1,108 @@
+package normalise
+
+import "testing"
+
+// The tables of DESIGN.md 4.2.
+var same = [][3]string{
+	{"A | B", "B | A", "top-level union"},
+	{"() => A | B", "() => B | A", "union inside the return type"},
+	{"(() => A) | B", "B | (() => A)", "union of a function type and B"},
+	{"(A | B)[]", "(B | A)[]", "union inside parentheses"},
+	{"Promise<A | B>", "Promise<B | A>", "union in a type argument"},
+	{"T extends U ? A | B : C", "T extends U ? B | A : C", "union in a conditional branch"},
+	{"A & B | C", "C | B & A", "intersection inside a union member"},
+	{`"a | b" | C`, `C | "a | b"`, "| inside a string literal is not a separator"},
+	{"{ a: string; b: number; }", "{ a: string, b: number }", "rule 3"},
+	{"Map<A | B, C>", "Map<B | A, C>", "union in one type argument"},
+	{"<T extends A | B = C | D>() => T", "<T extends B | A = D | C>() => T", "constraint and default are type positions"},
+	{"(x: A | B) => C", "(x: B | A) => C", "union in a parameter's type"},
+	{"`a${B | A}`", "`a${A | B}`", "${...} is a type position"},
+	{"A & B", "B & A", "intersection of non-function members"},
+	{"{ [K in A | B]: C }", "{ [K in B | A]: C }", "mapped type key constraint"},
+	{"T extends (infer U extends A | B) ? U : C", "T extends (infer U extends B | A) ? U : C", "infer constraint inside a conditional is a type position"},
+	{"(x: unknown) => x is A | B", "(x: unknown) => x is B | A", "type after is is a type position"},
+}
+
+var different = [][3]string{
+	{"() => A | B", "(() => A) | B", "different types"},
+	{`"a  b"`, `"a b"`, "whitespace inside a string literal"},
+	{`{ a: "x;" }`, `{ a: "x," }`, "separators inside a string literal"},
+	{"Map<B | A, C>", "Map<A, C | B>", ", separates type arguments"},
+	{"[A | B, C]", "[A, B | C]", ", separates tuple elements"},
+	{"(x: A | B, y: C) => D", "(x: A, y: B | C) => D", ", separates parameters"},
+	{"(a: B, b: A) => C", "(b: A, a: B) => C", "parameter names are not types and order is kept"},
+	{"T extends U ? A : B | C", "T extends U ? A | C : B", "? : binds looser than |"},
+	{"keyof A | B", "keyof B | A", "keyof applies only to its operand"},
+	{"keyof (A | B)", "keyof A | B", "parenthesised operand vs union"},
+	{"readonly A[] | B", "readonly B[] | A", "readonly applies only to its operand"},
+	{"<T extends A = B>() => T", "<T extends B = A>() => T", "constraint and default are different positions"},
+	{"(a: A, b: B) => C", "(b: B, a: A) => C", "parameter list order is kept"},
+	{"`a${B}c`", "`c${B}a`", "template literal text is kept"},
+	{"((x: string) => 1) & ((x: number) => 2)", "((x: number) => 2) & ((x: string) => 1)", "overload order in an intersection matters"},
+	{"{ (x: string): 1 } & { (x: number): 2 }", "{ (x: number): 2 } & { (x: string): 1 }", "call signatures in object literals are overloads too"},
+	{"{ (x: number): 2 } & { (x: string): 1 }", "{ (x: string): 1 } & { (x: number): 2 }", "same, swapped"},
+}
+
+func TestDesignTables(t *testing.T) {
+	for _, c := range same {
+		l, lok := Parse(c[0])
+		r, rok := Parse(c[1])
+		if !lok || !rok {
+			t.Errorf("%s: grammar did not apply (%v %v)", c[2], lok, rok)
+		}
+		if l != r {
+			t.Errorf("%s: %q -> %q, %q -> %q; want equal", c[2], c[0], l, c[1], r)
+		}
+	}
+	for _, c := range different {
+		l, lok := Parse(c[0])
+		r, rok := Parse(c[1])
+		if !lok || !rok {
+			t.Errorf("%s: grammar did not apply (%v %v)", c[2], lok, rok)
+		}
+		if l == r {
+			t.Errorf("%s: %q and %q both -> %q; want different", c[2], c[0], c[1], l)
+		}
+	}
+}
+
+func TestTsgoShapes(t *testing.T) {
+	// Forms tsgo prints that the grammar must accept.
+	for _, s := range []string{
+		"typeof import(\"./a\")",
+		"import(\"./a\").Foo<string>",
+		"{ [x: string]: any; readonly [i: number]: string; }",
+		"{ get x(): number; set x(arg: number); m?<T>(a: T, ...rest: T[]): void; new (): A; }",
+		"{ -readonly [K in keyof T]-?: T[K]; }",
+		"abstract new () => any",
+		"(this: Window, ev: Event) => any",
+		"(x: any) => asserts x is string",
+		"(x: any) => asserts x",
+		"unique symbol",
+		"[a: string, b?: number, ...rest: boolean[]]",
+		"readonly [string, number?]",
+		"-1 | 1n | 0x10",
+		"`${Uppercase<T>}-x`",
+		"typeof E.A",
+		"T[K][]",
+		"{ \"quoted-name\": 1; 0: 2; [Symbol.iterator](): Iterator<any>; }",
+		"({ a }: { a: number; }) => void",
+		"{}",
+		"| A | B",
+	} {
+		if _, ok := Parse(s); !ok {
+			t.Errorf("grammar did not apply to %q", s)
+		}
+	}
+}
+
+func TestFallback(t *testing.T) {
+	// Not in the grammar: only whitespace is normalised.
+	got, ok := Parse("  A   ~  B ")
+	if ok || got != "A ~ B" {
+		t.Errorf("got %q %v", got, ok)
+	}
+	if got := Normalise(`"unterminated  `); got != `"unterminated` {
+		t.Errorf("got %q", got)
+	}
+}

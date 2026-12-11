@@ -1,0 +1,856 @@
+// Package normalise implements the shared normaliser of DESIGN.md 4.2.
+//
+// A type string is tokenised (string literals, template literal types,
+// numbers, identifiers and keywords, punctuation), parsed with the union and
+// intersection grammar of 4.2, and printed back in a canonical form:
+//
+//  1. whitespace between tokens is canonical; text inside string literals and
+//     the literal parts of template literal types is never changed;
+//  2. union and intersection members are sorted, recursively, in every type
+//     position (intersections with a function, constructor or callable object
+//     member keep their order);
+//  3. `;` and `,` between object type members are the same separator.
+//
+// A string the grammar does not cover gets rule 1 only (runs of whitespace
+// outside literals collapsed to one space, trimmed). Both sides of a
+// comparison go through the same function, so this never makes two different
+// strings equal that rule 1 alone would keep apart, other than by rules 2-3.
+package normalise
+
+import (
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Version is recorded in every result (normaliser_version).
+const Version = "1"
+
+// Normalise returns the normal form of a type string.
+func Normalise(s string) string {
+	out, _ := Parse(s)
+	return out
+}
+
+// Parse returns the normal form and whether the full grammar applied (false
+// means only whitespace was normalised).
+func Parse(s string) (out string, ok bool) {
+	toks, err := tokenise(s)
+	if err {
+		return strings.Join(strings.Fields(s), " "), false
+	}
+	if len(toks) == 0 {
+		return "", true
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, isParse := r.(parseError); !isParse {
+				panic(r)
+			}
+			out, ok = joinRaw(toks), false
+		}
+	}()
+	p := &parser{toks: toks}
+	n := p.typ()
+	if p.pos != len(p.toks) {
+		p.fail()
+	}
+	return n.s, true
+}
+
+// ---- tokens ----
+
+type kind int
+
+const (
+	kPunct kind = iota
+	kIdent
+	kNum
+	kStr
+	kTmpl
+)
+
+type token struct {
+	k     kind
+	text  string // raw text; for templates, the canonical text is built from parts
+	space bool   // whitespace before it in the input
+	// template literal: lits has one more element than subs.
+	lits []string
+	subs [][]token
+}
+
+func isIdentStart(r rune) bool {
+	return r == '_' || r == '$' || r == '#' || unicode.IsLetter(r)
+}
+
+func isIdentPart(r rune) bool {
+	return isIdentStart(r) || unicode.IsDigit(r) || r == '‌' || r == '‍' || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Pc, r)
+}
+
+// tokenise splits s into tokens. err reports an unterminated literal.
+func tokenise(s string) ([]token, bool) {
+	toks, i, err := tokens(s, 0, false)
+	if err || i != len(s) {
+		return nil, true
+	}
+	return toks, false
+}
+
+// tokens scans from i. With inSub it stops before an unmatched `}` (the end
+// of a template `${...}`).
+func tokens(s string, i int, inSub bool) ([]token, int, bool) {
+	var out []token
+	space := false
+	depth := 0
+	for i < len(s) {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case unicode.IsSpace(r):
+			space = true
+			i += w
+			continue
+		case r == '"' || r == '\'':
+			j := i + 1
+			for j < len(s) && s[j] != byte(r) {
+				if s[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			if j >= len(s) {
+				return nil, i, true
+			}
+			out = append(out, token{k: kStr, text: s[i : j+1], space: space})
+			i = j + 1
+		case r == '`':
+			t := token{k: kTmpl, space: space}
+			j := i + 1
+			var lit strings.Builder
+			for {
+				if j >= len(s) {
+					return nil, i, true
+				}
+				if s[j] == '\\' && j+1 < len(s) {
+					lit.WriteString(s[j : j+2])
+					j += 2
+					continue
+				}
+				if s[j] == '`' {
+					t.lits = append(t.lits, lit.String())
+					j++
+					break
+				}
+				if s[j] == '$' && j+1 < len(s) && s[j+1] == '{' {
+					t.lits = append(t.lits, lit.String())
+					lit.Reset()
+					sub, k, err := tokens(s, j+2, true)
+					if err || k >= len(s) || s[k] != '}' {
+						return nil, i, true
+					}
+					t.subs = append(t.subs, sub)
+					j = k + 1
+					continue
+				}
+				lit.WriteByte(s[j])
+				j++
+			}
+			t.text = s[i:j]
+			out = append(out, t)
+			i = j
+		case unicode.IsDigit(r) || (r == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9'):
+			j := i
+			for j < len(s) {
+				c, cw := utf8.DecodeRuneInString(s[j:])
+				if !(isIdentPart(c) || c == '.') {
+					break
+				}
+				j += cw
+			}
+			out = append(out, token{k: kNum, text: s[i:j], space: space})
+			i = j
+		case isIdentStart(r):
+			j := i + w
+			for j < len(s) {
+				c, cw := utf8.DecodeRuneInString(s[j:])
+				if !isIdentPart(c) {
+					break
+				}
+				j += cw
+			}
+			out = append(out, token{k: kIdent, text: s[i:j], space: space})
+			i = j
+		default:
+			text := string(r)
+			if strings.HasPrefix(s[i:], "=>") {
+				text = "=>"
+			} else if strings.HasPrefix(s[i:], "...") {
+				text = "..."
+			}
+			if inSub {
+				switch text {
+				case "{":
+					depth++
+				case "}":
+					if depth == 0 {
+						return out, i, false
+					}
+					depth--
+				}
+			}
+			out = append(out, token{k: kPunct, text: text, space: space})
+			i += len(text)
+		}
+		space = false
+	}
+	return out, i, false
+}
+
+// joinRaw prints tokens with rule 1 only.
+func joinRaw(toks []token) string {
+	var b strings.Builder
+	for i, t := range toks {
+		if i > 0 && t.space {
+			b.WriteByte(' ')
+		}
+		if t.k == kTmpl {
+			b.WriteByte('`')
+			for j, l := range t.lits {
+				b.WriteString(l)
+				if j < len(t.subs) {
+					b.WriteString("${")
+					b.WriteString(joinRaw(t.subs[j]))
+					b.WriteString("}")
+				}
+			}
+			b.WriteByte('`')
+			continue
+		}
+		b.WriteString(t.text)
+	}
+	return b.String()
+}
+
+// ---- parser ----
+
+type parseError struct{}
+
+type shape int
+
+const (
+	sOther     shape = iota
+	sFunc            // function or constructor type
+	sParenFunc       // parenthesised function or constructor type
+	sCallable        // object type literal with a call or construct signature
+	sCond            // conditional type (needs parentheses as a union member; kept as printed)
+)
+
+type node struct {
+	s     string
+	shape shape
+}
+
+type parser struct {
+	toks []token
+	pos  int
+}
+
+func (p *parser) fail() { panic(parseError{}) }
+
+func (p *parser) peek(off int) *token {
+	if p.pos+off < len(p.toks) {
+		return &p.toks[p.pos+off]
+	}
+	return nil
+}
+
+func (p *parser) is(off int, text string) bool {
+	t := p.peek(off)
+	return t != nil && (t.k == kPunct || t.k == kIdent) && t.text == text
+}
+
+func (p *parser) isKind(off int, k kind) bool {
+	t := p.peek(off)
+	return t != nil && t.k == k
+}
+
+func (p *parser) eat(text string) bool {
+	if p.is(0, text) {
+		p.pos++
+		return true
+	}
+	return false
+}
+
+func (p *parser) expect(text string) {
+	if !p.eat(text) {
+		p.fail()
+	}
+}
+
+func (p *parser) next() *token {
+	t := p.peek(0)
+	if t == nil {
+		p.fail()
+	}
+	p.pos++
+	return t
+}
+
+// typ parses a full type position: a conditional type or a union.
+func (p *parser) typ() node {
+	check := p.union()
+	if !p.is(0, "extends") {
+		return check
+	}
+	p.pos++
+	ext := p.union()
+	p.expect("?")
+	t := p.typ()
+	p.expect(":")
+	f := p.typ()
+	return node{s: check.s + " extends " + ext.s + " ? " + t.s + " : " + f.s, shape: sCond}
+}
+
+func (p *parser) union() node {
+	p.eat("|")
+	members := []node{p.intersection()}
+	for p.eat("|") {
+		members = append(members, p.intersection())
+	}
+	if len(members) == 1 {
+		return members[0]
+	}
+	sortNodes(members)
+	return node{s: joinNodes(members, " | ")}
+}
+
+func (p *parser) intersection() node {
+	p.eat("&")
+	members := []node{p.operator()}
+	for p.eat("&") {
+		members = append(members, p.operator())
+	}
+	if len(members) == 1 {
+		return members[0]
+	}
+	ordered := false
+	for _, m := range members {
+		if m.shape == sFunc || m.shape == sParenFunc || m.shape == sCallable {
+			ordered = true
+		}
+	}
+	if !ordered {
+		sortNodes(members)
+	}
+	return node{s: joinNodes(members, " & ")}
+}
+
+func sortNodes(ns []node) {
+	sort.SliceStable(ns, func(i, j int) bool { return ns[i].s < ns[j].s })
+}
+
+func joinNodes(ns []node, sep string) string {
+	parts := make([]string, len(ns))
+	for i, n := range ns {
+		parts[i] = n.s
+	}
+	return strings.Join(parts, sep)
+}
+
+// operator parses a prefix-operator type or a postfix type.
+func (p *parser) operator() node {
+	if t := p.peek(0); t != nil && t.k == kIdent {
+		switch t.text {
+		case "keyof", "readonly", "unique":
+			// Only an operator when an operand follows.
+			if p.startsType(1) {
+				p.pos++
+				return node{s: t.text + " " + p.operator().s}
+			}
+		case "infer":
+			if p.isKind(1, kIdent) {
+				p.pos++
+				name := p.next().text
+				if p.is(0, "extends") {
+					save := p.pos
+					p.pos++
+					c := p.union()
+					if !p.is(0, "?") {
+						return node{s: "infer " + name + " extends " + c.s}
+					}
+					p.pos = save
+				}
+				return node{s: "infer " + name}
+			}
+		}
+	}
+	return p.postfix()
+}
+
+// startsType reports whether the token at off can begin a type.
+func (p *parser) startsType(off int) bool {
+	t := p.peek(off)
+	if t == nil {
+		return false
+	}
+	switch t.k {
+	case kIdent, kNum, kStr, kTmpl:
+		return t.text != "extends" && t.text != "is" && t.text != "as" && t.text != "in"
+	}
+	switch t.text {
+	case "(", "[", "{", "<", "-":
+		return true
+	}
+	return false
+}
+
+func (p *parser) postfix() node {
+	n := p.primary()
+	for p.is(0, "[") {
+		p.pos++
+		if p.eat("]") {
+			n = node{s: n.s + "[]"}
+			continue
+		}
+		idx := p.typ()
+		p.expect("]")
+		n = node{s: n.s + "[" + idx.s + "]"}
+	}
+	return n
+}
+
+func (p *parser) primary() node {
+	t := p.peek(0)
+	if t == nil {
+		p.fail()
+	}
+	switch t.k {
+	case kStr:
+		p.pos++
+		return node{s: t.text}
+	case kNum:
+		p.pos++
+		return node{s: t.text}
+	case kTmpl:
+		p.pos++
+		return node{s: p.template(t)}
+	}
+	switch t.text {
+	case "(":
+		if p.isParamList() {
+			return p.function("")
+		}
+		p.pos++
+		inner := p.typ()
+		p.expect(")")
+		sh := sOther
+		if inner.shape == sFunc {
+			sh = sParenFunc
+		}
+		return node{s: "(" + inner.s + ")", shape: sh}
+	case "<":
+		return p.function("")
+	case "[":
+		return p.tuple()
+	case "{":
+		return p.object()
+	case "-":
+		if p.isKind(1, kNum) {
+			p.pos += 2
+			return node{s: "-" + p.toks[p.pos-1].text}
+		}
+		p.fail()
+	case "new":
+		if p.is(1, "(") || p.is(1, "<") {
+			p.pos++
+			return p.function("new ")
+		}
+	case "abstract":
+		if p.is(1, "new") {
+			p.pos += 2
+			return p.function("abstract new ")
+		}
+	case "typeof":
+		if p.is(1, "import") && p.is(2, "(") {
+			p.pos++
+			return node{s: "typeof " + p.primary().s}
+		}
+		if p.isKind(1, kIdent) {
+			p.pos++
+			s := "typeof " + p.entity()
+			return node{s: s + p.typeArgsOpt()}
+		}
+	case "import":
+		if p.is(1, "(") {
+			p.pos++
+			p.expect("(")
+			arg := p.next()
+			if arg.k != kStr {
+				p.fail()
+			}
+			p.expect(")")
+			s := "import(" + arg.text + ")"
+			for p.is(0, ".") && p.isKind(1, kIdent) {
+				p.pos++
+				s += "." + p.next().text
+			}
+			return node{s: s + p.typeArgsOpt()}
+		}
+	}
+	if t.k == kIdent {
+		return node{s: p.entity() + p.typeArgsOpt()}
+	}
+	p.fail()
+	return node{}
+}
+
+func (p *parser) template(t *token) string {
+	var b strings.Builder
+	b.WriteByte('`')
+	for i, l := range t.lits {
+		b.WriteString(l)
+		if i < len(t.subs) {
+			sub := &parser{toks: t.subs[i]}
+			n := sub.typ()
+			if sub.pos != len(sub.toks) {
+				p.fail()
+			}
+			b.WriteString("${" + n.s + "}")
+		}
+	}
+	b.WriteByte('`')
+	return b.String()
+}
+
+func (p *parser) entity() string {
+	t := p.next()
+	if t.k != kIdent {
+		p.fail()
+	}
+	s := t.text
+	for p.is(0, ".") && p.isKind(1, kIdent) {
+		p.pos++
+		s += "." + p.next().text
+	}
+	return s
+}
+
+func (p *parser) typeArgsOpt() string {
+	if !p.is(0, "<") {
+		return ""
+	}
+	p.pos++
+	args := []string{p.typ().s}
+	for p.eat(",") {
+		args = append(args, p.typ().s)
+	}
+	p.expect(">")
+	return "<" + strings.Join(args, ", ") + ">"
+}
+
+// matching returns the index of the bracket closing the one at i.
+func (p *parser) matching(i int) int {
+	depth := 0
+	for j := i; j < len(p.toks); j++ {
+		t := p.toks[j]
+		if t.k != kPunct {
+			continue
+		}
+		switch t.text {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+// isParamList reports whether the `(` at the current position starts a
+// parameter list, that is, its `)` is followed by `=>`.
+func (p *parser) isParamList() bool {
+	j := p.matching(p.pos)
+	return j >= 0 && j+1 < len(p.toks) && p.toks[j+1].k == kPunct && p.toks[j+1].text == "=>"
+}
+
+// function parses `<T>(params) => R` after an optional `new ` prefix.
+func (p *parser) function(prefix string) node {
+	tps := p.typeParamsOpt()
+	params := p.params()
+	p.expect("=>")
+	return node{s: prefix + tps + params + " => " + p.returnType(), shape: sFunc}
+}
+
+func (p *parser) typeParamsOpt() string {
+	if !p.is(0, "<") {
+		return ""
+	}
+	p.pos++
+	var tps []string
+	for {
+		var words []string
+		for p.isKind(0, kIdent) && !p.is(0, "extends") {
+			words = append(words, p.next().text)
+		}
+		if len(words) == 0 {
+			p.fail()
+		}
+		s := strings.Join(words, " ")
+		if p.eat("extends") {
+			s += " extends " + p.typ().s
+		}
+		if p.eat("=") {
+			s += " = " + p.typ().s
+		}
+		tps = append(tps, s)
+		if !p.eat(",") {
+			break
+		}
+	}
+	p.expect(">")
+	return "<" + strings.Join(tps, ", ") + ">"
+}
+
+// params parses `(a: A, b?: B, ...c: C)`; names and order are kept.
+func (p *parser) params() string {
+	p.expect("(")
+	var ps []string
+	for !p.is(0, ")") {
+		ps = append(ps, p.param())
+		if !p.eat(",") {
+			break
+		}
+	}
+	p.expect(")")
+	return "(" + strings.Join(ps, ", ") + ")"
+}
+
+func (p *parser) param() string {
+	s := ""
+	if p.eat("...") {
+		s = "..."
+	}
+	switch {
+	case p.is(0, "{") || p.is(0, "["):
+		// Destructuring pattern: kept as written (rule 1 only).
+		j := p.matching(p.pos)
+		if j < 0 {
+			p.fail()
+		}
+		s += joinRaw(p.toks[p.pos : j+1])
+		p.pos = j + 1
+	case p.isKind(0, kIdent):
+		s += p.next().text
+	default:
+		p.fail()
+	}
+	if p.eat("?") {
+		s += "?"
+	}
+	if p.eat(":") {
+		s += ": " + p.typ().s
+	}
+	return s
+}
+
+// returnType parses a return type, with an optional type predicate prefix.
+func (p *parser) returnType() string {
+	if p.is(0, "asserts") && p.isKind(1, kIdent) && !p.is(1, "is") {
+		p.pos++
+		name := p.next().text
+		if p.eat("is") {
+			return "asserts " + name + " is " + p.typ().s
+		}
+		return "asserts " + name
+	}
+	if p.isKind(0, kIdent) && p.is(1, "is") {
+		name := p.next().text
+		p.pos++
+		return name + " is " + p.typ().s
+	}
+	return p.typ().s
+}
+
+func (p *parser) tuple() node {
+	p.expect("[")
+	var els []string
+	for !p.is(0, "]") {
+		s := ""
+		if p.eat("...") {
+			s = "..."
+		}
+		if p.isKind(0, kIdent) && (p.is(1, ":") || (p.is(1, "?") && p.is(2, ":"))) {
+			s += p.next().text
+			if p.eat("?") {
+				s += "?"
+			}
+			p.expect(":")
+			s += ": "
+		}
+		s += p.typ().s
+		if p.eat("?") {
+			s += "?"
+		}
+		els = append(els, s)
+		if !p.eat(",") {
+			break
+		}
+	}
+	p.expect("]")
+	return node{s: "[" + strings.Join(els, ", ") + "]"}
+}
+
+func isSep(t *token) bool {
+	return t != nil && t.k == kPunct && (t.text == ";" || t.text == ",")
+}
+
+func (p *parser) object() node {
+	p.expect("{")
+	if n, ok := p.mapped(); ok {
+		return n
+	}
+	var members []string
+	callable := false
+	for !p.is(0, "}") {
+		m, call := p.member()
+		callable = callable || call
+		members = append(members, m)
+		if !isSep(p.peek(0)) {
+			break
+		}
+		p.pos++
+	}
+	p.expect("}")
+	if len(members) == 0 {
+		return node{s: "{}"}
+	}
+	sh := sOther
+	if callable {
+		sh = sCallable
+	}
+	return node{s: "{ " + strings.Join(members, "; ") + "; }", shape: sh}
+}
+
+// mapped parses `{ [K in C as N]: T }` after the `{` if it is one.
+func (p *parser) mapped() (node, bool) {
+	start := p.pos
+	mods := ""
+	if p.is(0, "+") || p.is(0, "-") {
+		mods = p.next().text
+	}
+	if p.eat("readonly") {
+		mods += "readonly "
+	}
+	if !(p.is(0, "[") && p.isKind(1, kIdent) && p.is(2, "in")) {
+		p.pos = start
+		return node{}, false
+	}
+	p.pos++
+	k := p.next().text
+	p.pos++
+	s := "{ " + mods + "[" + k + " in " + p.typ().s
+	if p.eat("as") {
+		s += " as " + p.typ().s
+	}
+	p.expect("]")
+	if p.is(0, "+") || p.is(0, "-") {
+		s += p.next().text
+		p.expect("?")
+		s += "?"
+	} else if p.eat("?") {
+		s += "?"
+	}
+	if p.eat(":") {
+		s += ": " + p.typ().s
+	}
+	if isSep(p.peek(0)) {
+		p.pos++
+	}
+	p.expect("}")
+	return node{s: s + "; }"}, true
+}
+
+// member parses one object type member. call reports a call or construct
+// signature.
+func (p *parser) member() (s string, call bool) {
+	if p.is(0, "(") || p.is(0, "<") {
+		return p.signature(""), true
+	}
+	if p.is(0, "new") && (p.is(1, "(") || p.is(1, "<")) {
+		p.pos++
+		return p.signature("new "), true
+	}
+	prefix := ""
+	if p.is(0, "readonly") && p.isMemberName(1) {
+		p.pos++
+		prefix = "readonly "
+	}
+	if (p.is(0, "get") || p.is(0, "set")) && p.isMemberName(1) {
+		prefix += p.next().text + " "
+	}
+	if p.is(0, "[") && p.isKind(1, kIdent) && p.is(2, ":") {
+		// Index signature.
+		p.pos++
+		name := p.next().text
+		p.pos++
+		key := p.typ().s
+		p.expect("]")
+		p.expect(":")
+		return prefix + "[" + name + ": " + key + "]: " + p.typ().s, false
+	}
+	name := p.memberName()
+	if p.eat("?") {
+		name += "?"
+	}
+	if p.is(0, "(") || p.is(0, "<") {
+		return prefix + name + p.signature(""), false
+	}
+	if p.eat(":") {
+		return prefix + name + ": " + p.typ().s, false
+	}
+	return prefix + name, false
+}
+
+func (p *parser) isMemberName(off int) bool {
+	t := p.peek(off)
+	return t != nil && (t.k == kIdent || t.k == kStr || t.k == kNum || (t.k == kPunct && t.text == "["))
+}
+
+func (p *parser) memberName() string {
+	t := p.peek(0)
+	if t == nil {
+		p.fail()
+	}
+	switch {
+	case t.k == kIdent || t.k == kStr || t.k == kNum:
+		p.pos++
+		return t.text
+	case t.k == kPunct && t.text == "[":
+		// Computed name: kept as written (rule 1 only).
+		j := p.matching(p.pos)
+		if j < 0 {
+			p.fail()
+		}
+		s := joinRaw(p.toks[p.pos : j+1])
+		p.pos = j + 1
+		return s
+	case t.k == kPunct && t.text == "-" && p.isKind(1, kNum):
+		p.pos += 2
+		return "-" + p.toks[p.pos-1].text
+	}
+	p.fail()
+	return ""
+}
+
+// signature parses `<T>(params): R` (the return type is optional).
+func (p *parser) signature(prefix string) string {
+	s := prefix + p.typeParamsOpt() + p.params()
+	if p.eat(":") {
+		s += ": " + p.returnType()
+	}
+	return s
+}

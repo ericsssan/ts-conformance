@@ -1,0 +1,4 @@
+# Harness output (reference JSONL, counts) is never committed.
+/out/
+*.jsonl
+/harness/harness

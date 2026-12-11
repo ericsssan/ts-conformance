@@ -1,0 +1,11 @@
+# Pinned TypeScript corpus (DESIGN.md 2.5). Changes only by pull request.
+typescript_tag    = "v7.0.2"
+typescript_commit = "1e4744d68260a7cb91b62b12edc3f6a2187faaf1"
+layout            = "submodule"  # v7.0.x: tests in the tsc/_submodules/TypeScript gitlink; "promoted" from v7.1
+# Submodule layout only: the gitlink at tsc/_submodules/TypeScript in typescript_commit.
+# The fetch step checks it against the tree and refuses to run if they differ.
+submodule_commit  = "4d4f005c8541e0255a9d8791205fdce326e462bc"
+suites            = ["compiler", "conformance"]
+# Set when the reference archives are first published (later M1 slice).
+inputs_sha256     = ""
+answers_sha256    = ""
