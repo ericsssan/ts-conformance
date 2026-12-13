@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"slices"
@@ -231,10 +232,9 @@ func TestLocalKillNil(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := l.home
-	if err := cmd.Start(); err != nil {
+	if err := l.Start(cmd); err != nil {
 		t.Fatal(err)
 	}
-	l.Started(cmd)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	l.Kill(nil)
@@ -310,27 +310,35 @@ func TestLocalKillStaleHome(t *testing.T) {
 	l.Kill(live)
 }
 
-// TestLocalKillBeforeStarted: a signal between Start and Started still
-// kills the command.
-func TestLocalKillBeforeStarted(t *testing.T) {
-	l := &Local{}
-	cmd, err := l.Command([]string{"/bin/sleep", "30"}, []string{"PATH=/bin"})
-	if err != nil {
-		t.Fatal(err)
+// TestLocalStartKillRace: Kill(nil) from another goroutine (a signal
+// handler) while Start runs either stops Start from starting the command or
+// kills it, and never reads cmd.Process unsynchronised (go test -race).
+func TestLocalStartKillRace(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		l := &Local{}
+		cmd, err := l.Command([]string{"/bin/sleep", "30"}, []string{"PATH=/bin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := make(chan error, 1)
+		go func() { started <- l.Start(cmd) }()
+		l.Kill(nil)
+		if err := <-started; err != nil {
+			if !errors.Is(err, errClosed) {
+				t.Fatal(err)
+			}
+			continue
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			cmd.Process.Kill()
+			t.Fatal("Kill(nil) during Start left the command running")
+		}
+		os.RemoveAll(cmd.Dir)
 	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	l.Kill(nil)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		cmd.Process.Kill()
-		t.Fatal("Kill(nil) before Started left the command running")
-	}
-	l.Started(cmd)
 }
 
 func TestCleanupLogQuoted(t *testing.T) {
@@ -347,9 +355,9 @@ func TestCleanupLogQuoted(t *testing.T) {
 	}
 }
 
-// TestContainerKillBeforeStarted: a signal between Start and Started kills
-// the runtime client and removes the container.
-func TestContainerKillBeforeStarted(t *testing.T) {
+// TestContainerKillNil: Kill(nil) kills the started runtime client and
+// removes the container, and Start refuses afterwards.
+func TestContainerKillNil(t *testing.T) {
 	var calls []string
 	c := &Container{Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1,
 		run: func(a ...string) ([]byte, error) { calls = append(calls, strings.Join(a, " ")); return nil, nil }}
@@ -359,16 +367,23 @@ func TestContainerKillBeforeStarted(t *testing.T) {
 	name := c.name
 	cmd := exec.Command("/bin/sleep", "30")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	c.cmd = cmd
+	if err := c.Start(cmd); err != nil {
 		t.Fatal(err)
 	}
-	c.cmd = cmd
 	c.Kill(nil)
 	// SIGKILL is asynchronous: poll for up to 1 s before calling it a failure.
 	var ws syscall.WaitStatus
 	for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if p, err := syscall.Wait4(cmd.Process.Pid, &ws, syscall.WNOHANG, nil); err != nil || p != 0 {
-			break
+		p, err := syscall.Wait4(cmd.Process.Pid, &ws, syscall.WNOHANG, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		if p != 0 || err == syscall.ECHILD {
+			break // reaped here, or already by waitGone
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 		if time.Now().After(deadline) {
 			cmd.Process.Kill()
@@ -379,5 +394,7 @@ func TestContainerKillBeforeStarted(t *testing.T) {
 	if !slices.Contains(calls, "rm --force "+name) {
 		t.Errorf("calls %v", calls)
 	}
-	c.Started(cmd)
+	if err := c.Start(exec.Command("/bin/true")); !errors.Is(err, errClosed) {
+		t.Errorf("Start after Kill(nil): %v", err)
+	}
 }

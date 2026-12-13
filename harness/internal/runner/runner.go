@@ -219,11 +219,10 @@ func (r *Runner) start() error {
 		r.sb.Kill(cmd)
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := r.sb.Start(cmd); err != nil {
 		r.sb.Kill(cmd)
 		return fmt.Errorf("runner: start %s: %w", r.argv[0], err)
 	}
-	r.sb.Started(cmd)
 	r.cmd, r.stdin = cmd, in
 	r.stdout = bufio.NewReaderSize(out, 64<<10)
 	// The copier gets its own buffer and channel: after a restart r.stderr
