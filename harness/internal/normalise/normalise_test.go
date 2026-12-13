@@ -50,6 +50,13 @@ var different = [][3]string{
 	{"({ f(x: string): 1; }) & { f(x: number): 2; }", "{ f(x: number): 2; } & ({ f(x: string): 1; })", "a parenthesised object literal keeps its member names"},
 	{"({ f(x: string): 1; } & A) & { f(x: number): 2; }", "{ f(x: number): 2; } & ({ f(x: string): 1; } & A)", "a parenthesised intersection keeps its member names"},
 	{"{ f?: A; } & { f: B; }", "{ f: B; } & { f?: A; }", "a shared member name keeps order even when optional"},
+	{"{ 0x10(x: string): 1; } & { 16(x: number): 2; }", "{ 16(x: number): 2; } & { 0x10(x: string): 1; }", "a hex numeric name is the same name as its decimal form"},
+	{"{ 0b1(x: string): 1; } & { 0o1(x: number): 2; }", "{ 0o1(x: number): 2; } & { 0b1(x: string): 1; }", "binary and octal numeric names"},
+	{"{ 0.000001(x: string): 1; } & { \"0.000001\"(x: number): 2; }", "{ \"0.000001\"(x: number): 2; } & { 0.000001(x: string): 1; }", "a small number prints as JavaScript does"},
+	{"{ 1e21(x: string): 1; } & { \"1e+21\"(x: number): 2; }", "{ \"1e+21\"(x: number): 2; } & { 1e21(x: string): 1; }", "a large number prints in exponent form as JavaScript does"},
+	{"{ \"\\u{66}\"(x: string): 1; } & { f(x: number): 2; }", "{ f(x: number): 2; } & { \"\\u{66}\"(x: string): 1; }", "an ES \\u{...} escape is unquoted"},
+	{"{ [k](x: string): 1; } & { [ k ](x: number): 2; }", "{ [ k ](x: number): 2; } & { [k](x: string): 1; }", "computed names compare after whitespace normalisation"},
+	{"({ f(x: string): 1; } | B) & { f(x: number): 2; }", "{ f(x: number): 2; } & ({ f(x: string): 1; } | B)", "a parenthesised union keeps its member names"},
 }
 
 func TestDesignTables(t *testing.T) {

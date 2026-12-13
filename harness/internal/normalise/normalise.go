@@ -19,6 +19,7 @@
 package normalise
 
 import (
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -325,7 +326,12 @@ func (p *parser) union() node {
 		return members[0]
 	}
 	sortNodes(members)
-	return node{s: joinNodes(members, " | ")}
+	// names carry through so `(A | B) & C` is still checked against C.
+	var names []string
+	for _, m := range members {
+		names = append(names, m.names...)
+	}
+	return node{s: joinNodes(members, " | "), names: names}
 }
 
 func (p *parser) intersection() node {
@@ -828,9 +834,7 @@ func (p *parser) member() (s, name string, call bool) {
 		p.expect(":")
 		return prefix + "[" + name + ": " + key + "]: " + p.typ().s, "", false
 	}
-	name = p.memberName()
-	s = name
-	name = canonicalName(name)
+	s, name = p.memberName()
 	if p.eat("?") {
 		s += "?"
 	}
@@ -852,15 +856,60 @@ func canonicalName(n string) string {
 		if !strings.ContainsRune(n, '\\') {
 			return n
 		}
+		n = unicodeEscapes(n)
+		if !strings.ContainsRune(n, '\\') {
+			return n
+		}
 		if u, err := strconv.Unquote(`"` + strings.ReplaceAll(n, `\'`, `'`) + `"`); err == nil {
 			return u
 		}
 		return n
 	}
-	if f, err := strconv.ParseFloat(strings.ReplaceAll(n, "_", ""), 64); err == nil && n != "" && n[0] != '[' {
-		return strconv.FormatFloat(f, 'g', -1, 64)
+	if n == "" || n[0] == '[' {
+		return n
+	}
+	d := strings.ReplaceAll(n, "_", "")
+	if i, err := strconv.ParseInt(d, 0, 64); err == nil {
+		return strconv.FormatInt(i, 10)
+	}
+	if f, err := strconv.ParseFloat(d, 64); err == nil {
+		return jsNumber(f)
 	}
 	return n
+}
+
+// unicodeEscapes replaces ES `\u{HEX}` escapes, which strconv.Unquote does
+// not know, with the character itself.
+func unicodeEscapes(s string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(s, `\u{`)
+		if i < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		j := strings.IndexByte(s[i:], '}')
+		r, err := strconv.ParseUint(s[i+3:i+max(j, 3)], 16, 32)
+		if j < 0 || err != nil || r > unicode.MaxRune {
+			b.WriteString(s)
+			return b.String()
+		}
+		b.WriteString(s[:i])
+		b.WriteRune(rune(r))
+		s = s[i+j+1:]
+	}
+}
+
+// jsNumber prints f the way JavaScript's Number-to-string does: plain
+// decimal for 1e-7 < |f| < 1e21, exponent form (`1e-7`, `1e+21`) otherwise.
+func jsNumber(f float64) string {
+	if a := math.Abs(f); a == 0 || (a >= 1e-6 && a < 1e21) {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	s := strconv.FormatFloat(f, 'e', -1, 64)
+	i := strings.IndexByte(s, 'e')
+	exp := strings.TrimLeft(s[i+2:], "0")
+	return s[:i+2] + exp
 }
 
 func (p *parser) isMemberName(off int) bool {
@@ -868,7 +917,10 @@ func (p *parser) isMemberName(off int) bool {
 	return t != nil && (t.k == kIdent || t.k == kStr || t.k == kNum || (t.k == kPunct && t.text == "["))
 }
 
-func (p *parser) memberName() string {
+// memberName returns the name as printed and its canonicalName; a computed
+// name is canonicalised with one space between tokens, so `[k]` and `[ k ]`
+// are the same name.
+func (p *parser) memberName() (raw, canon string) {
 	t := p.peek(0)
 	if t == nil {
 		p.fail()
@@ -876,22 +928,28 @@ func (p *parser) memberName() string {
 	switch {
 	case t.k == kIdent || t.k == kStr || t.k == kNum:
 		p.pos++
-		return t.text
+		return t.text, canonicalName(t.text)
 	case t.k == kPunct && t.text == "[":
 		// Computed name: kept as written (rule 1 only).
 		j := p.matching(p.pos)
 		if j < 0 {
 			p.fail()
 		}
-		s := joinRaw(p.toks[p.pos : j+1])
+		toks := p.toks[p.pos : j+1]
+		spaced := make([]token, len(toks))
+		copy(spaced, toks)
+		for i := range spaced {
+			spaced[i].space = true
+		}
 		p.pos = j + 1
-		return s
+		return joinRaw(toks), joinRaw(spaced)
 	case t.k == kPunct && t.text == "-" && p.isKind(1, kNum):
 		p.pos += 2
-		return "-" + p.toks[p.pos-1].text
+		n := "-" + p.toks[p.pos-1].text
+		return n, canonicalName(n)
 	}
 	p.fail()
-	return ""
+	return "", ""
 }
 
 // signature parses `<T>(params): R` (the return type is optional).
