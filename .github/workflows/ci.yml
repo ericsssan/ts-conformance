@@ -28,6 +28,8 @@ jobs:
         run: go build ./...
       - name: test
         run: go test -p 4 ./...
+      - name: race (runner)
+        run: go test -race -p 4 ./harness/internal/runner
       # The container sandbox against a real docker (DESIGN.md 3.2): network,
       # read-only root, user, HOME, a setsid escape killed with the cgroup,
       # and an OOM kill scored as oom.

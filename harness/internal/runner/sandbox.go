@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/ericsssan/ts-conformance/harness/internal/safetext"
 )
 
 // A Sandbox starts the adapter process and kills it with everything it
@@ -25,7 +27,8 @@ type Sandbox interface {
 	// Kill kills the adapter and everything it started, and releases what
 	// Command set up. It is called once per started command.
 	Kill(cmd *exec.Cmd)
-	// Started is called once cmd has started; after Kill(nil) it kills cmd.
+	// Started is called once cmd has started (cmd.Process is set); after
+	// Kill(nil) it kills cmd.
 	Started(cmd *exec.Cmd)
 	// BeginRequest marks the start of one request; OOMKilled reports only
 	// OOM kills after the latest mark.
@@ -105,10 +108,17 @@ func (l *Local) Kill(cmd *exec.Cmd) {
 	}
 	if cmd == nil || cmd == l.cmd {
 		pid, home = l.pid, l.home
+		if pid == 0 && cmd == nil {
+			pid = startedPid(l.cmd)
+		}
 		l.cmd, l.pid, l.home = nil, 0, ""
-	} else if cmd.Process != nil {
-		// A stale command of the caller's own goroutine.
-		pid = cmd.Process.Pid
+	} else {
+		// A stale command of the caller's own goroutine: its HOME is its
+		// working directory (Command).
+		if cmd.Process != nil {
+			pid = cmd.Process.Pid
+		}
+		home = cmd.Dir
 	}
 	l.mu.Unlock()
 	if pid > 0 {
@@ -119,6 +129,18 @@ func (l *Local) Kill(cmd *exec.Cmd) {
 	if home != "" {
 		os.RemoveAll(home)
 	}
+}
+
+// startedPid returns cmd's pid if Start has set it, else 0. A signal can
+// come between cmd.Start and Started; then only cmd.Process knows the pid.
+// The read is unsynchronised with Start, which is acceptable in the signal
+// path: the harness exits next, and a nil Process means Start has not
+// returned, so Started will see closed and kill the command itself.
+func startedPid(cmd *exec.Cmd) int {
+	if cmd == nil || cmd.Process == nil {
+		return 0
+	}
+	return cmd.Process.Pid
 }
 
 var errClosed = errors.New("sandbox: killed by a signal")
@@ -173,11 +195,13 @@ type Container struct {
 	// its own creation time, for Sweep.
 	RunID string
 
-	mu     sync.Mutex // guards name, cmd, pid, closed: Kill may come from a signal handler
-	name   string
-	cmd    *exec.Cmd // the runtime client of name
-	pid    int       // its pid once Started
-	closed bool      // Kill(nil) ran: start nothing more
+	mu   sync.Mutex // guards name, cmd, pid, closed: Kill may come from a signal handler
+	name string
+	cmd  *exec.Cmd // the runtime client of name
+	// pid is the client pid once Started. Only Kill clears it, so a reused
+	// pgid could be SIGKILLed in a tiny window; accepted.
+	pid    int
+	closed bool // Kill(nil) ran: start nothing more
 	// OOM accounting (cgroup memory.events oom_kill): base is the count
 	// at the last BeginRequest, seen the latest count read, hostEvents the
 	// cgroup file on the host when the runtime's host is this host.
@@ -329,6 +353,9 @@ var harnessStart = time.Now()
 // these, its machine id and pid namespace (two containerized harnesses with
 // one hostname and image share the first two); only characters safe in a
 // label value. Its pid label is only meaningful within that namespace.
+// Builds before the pid namespace was added labelled Linux containers
+// without it; Sweep does not remove those, so remove them once by hand:
+// docker rm --force $(docker ps -aq --filter label=ts-conformance-run).
 func hostID() string {
 	h, _ := os.Hostname()
 	if b, err := os.ReadFile("/etc/machine-id"); err == nil {
@@ -493,6 +520,9 @@ func (c *Container) Kill(cmd *exec.Cmd) {
 	}
 	if cmd == nil || cmd == c.cmd {
 		pid = c.pid
+		if pid == 0 && cmd == nil {
+			pid = startedPid(c.cmd)
+		}
 		c.cmd, c.pid = nil, 0
 	} else if cmd.Process != nil {
 		pid = cmd.Process.Pid
@@ -507,6 +537,9 @@ func (c *Container) Kill(cmd *exec.Cmd) {
 	c.cleanup("kill", "--signal", "KILL", name)
 	c.cleanup("rm", "--force", name)
 	if cmd == nil && pid > 0 {
+		// Best effort: waitGone's Wait4 races the runner's cmd.Wait, and
+		// whichever reaps the client first wins; either way the client has
+		// exited or the timeout passed before this second rm.
 		waitGone(pid, runtimeTimeout)
 		c.cleanup("rm", "--force", name)
 	}
@@ -517,8 +550,20 @@ func (c *Container) Kill(cmd *exec.Cmd) {
 func (c *Container) cleanup(args ...string) {
 	out, err := c.exec(args...)
 	if err != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
-		logf(fmt.Sprintf("sandbox: %s %s: %v: %s", c.Runtime, strings.Join(args, " "), err, strings.TrimSpace(string(out))))
+		logf(fmt.Sprintf("sandbox: %s: %v: %s", capQuote(c.Runtime+" "+strings.Join(args, " ")), err,
+			capQuote(strings.TrimSpace(string(out)))))
 	}
+}
+
+// logCap bounds each quoted piece of a cleanup log line.
+const logCap = 512
+
+// capQuote quotes s for the log (safetext.Quote), cut to logCap bytes first.
+func capQuote(s string) string {
+	if len(s) > logCap {
+		s = s[:logCap] + "..."
+	}
+	return safetext.Quote(s)
 }
 
 // waitGone reaps pid, waiting up to d. Only the signal handler uses it: the

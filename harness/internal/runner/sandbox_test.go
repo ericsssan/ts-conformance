@@ -287,3 +287,61 @@ func TestKillStaleAndClosed(t *testing.T) {
 		t.Error("Command after Kill(nil)")
 	}
 }
+
+// TestLocalKillStaleHome: killing a stale command removes its own HOME.
+func TestLocalKillStaleHome(t *testing.T) {
+	l := &Local{}
+	stale, err := l.Command([]string{"/bin/true"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := l.Command([]string{"/bin/true"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Kill(stale)
+	if _, err := os.Stat(stale.Dir); !os.IsNotExist(err) {
+		t.Errorf("stale HOME %s kept: %v", stale.Dir, err)
+	}
+	if _, err := os.Stat(live.Dir); err != nil {
+		t.Errorf("live HOME removed: %v", err)
+	}
+	l.Kill(live)
+}
+
+// TestLocalKillBeforeStarted: a signal between Start and Started still
+// kills the command.
+func TestLocalKillBeforeStarted(t *testing.T) {
+	l := &Local{}
+	cmd, err := l.Command([]string{"/bin/sleep", "30"}, []string{"PATH=/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	l.Kill(nil)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		cmd.Process.Kill()
+		t.Fatal("Kill(nil) before Started left the command running")
+	}
+	l.Started(cmd)
+}
+
+func TestCleanupLogQuoted(t *testing.T) {
+	var got string
+	old := logf
+	logf = func(s string) { got = s }
+	defer func() { logf = old }()
+	c := &Container{Runtime: "docker", run: func(a ...string) ([]byte, error) {
+		return []byte("\x1b[31m" + strings.Repeat("x", 2000)), os.ErrPermission
+	}}
+	c.cleanup("rm", "--force", "n")
+	if strings.ContainsRune(got, 0x1b) || len(got) > 700 || !strings.Contains(got, `"docker rm --force n"`) {
+		t.Errorf("log line %q", got)
+	}
+}
