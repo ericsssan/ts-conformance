@@ -1,5 +1,6 @@
-# Every path needs the maintainer's review, including the trusted paths of
+# Every path requests the maintainer's review, including the trusted paths of
 # DESIGN.md 5.2 (adapters/, corpus.lock, exemptions.toml, the generated
 # workflow, harness.toml, harness/, go.mod, go.sum).
-# Branch protection on main: "Require review from Code Owners" (to be enabled).
+# This requests review from @ericsssan on every pull request but does not
+# block merges: "Require review from Code Owners" is off on main by decision.
 *  @ericsssan
