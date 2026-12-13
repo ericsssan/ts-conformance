@@ -44,6 +44,11 @@ var different = [][3]string{
 	{"{ (x: number): 2 } & { (x: string): 1 }", "{ (x: string): 1 } & { (x: number): 2 }", "same, swapped"},
 	{"{ f(x: string): 1; } & { f(x: number): 2; }", "{ f(x: number): 2; } & { f(x: string): 1; }", "methods of the same name in an intersection are overloads"},
 	{"{ f: (x: string) => 1; } & { f: (x: number) => 2; }", "{ f: (x: number) => 2; } & { f: (x: string) => 1; }", "function-typed properties of the same name intersect in order"},
+	{"{ \"f\"(x: string): 1; } & { f(x: number): 2; }", "{ f(x: number): 2; } & { \"f\"(x: string): 1; }", "a quoted member name is the same name"},
+	{"{ f(x: number): 2; } & { 'f'(x: string): 1; }", "{ 'f'(x: string): 1; } & { f(x: number): 2; }", "same, single quotes, swapped"},
+	{"{ 1(x: string): 1; } & { \"1\"(x: number): 2; }", "{ \"1\"(x: number): 2; } & { 1(x: string): 1; }", "a numeric name and its string form are the same name"},
+	{"({ f(x: string): 1; }) & { f(x: number): 2; }", "{ f(x: number): 2; } & ({ f(x: string): 1; })", "a parenthesised object literal keeps its member names"},
+	{"({ f(x: string): 1; } & A) & { f(x: number): 2; }", "{ f(x: number): 2; } & ({ f(x: string): 1; } & A)", "a parenthesised intersection keeps its member names"},
 	{"{ f?: A; } & { f: B; }", "{ f: B; } & { f?: A; }", "a shared member name keeps order even when optional"},
 }
 

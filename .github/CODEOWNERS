@@ -1,6 +1,5 @@
-# Trusted paths (DESIGN.md 5.2): changes need the maintainer's review.
-# Branch protection on main must have "Require review from Code Owners" on.
-/adapters/        @ericsssan
-/corpus.lock      @ericsssan
-/exemptions.toml  @ericsssan
-/.github/         @ericsssan
+# Every path needs the maintainer's review, including the trusted paths of
+# DESIGN.md 5.2 (adapters/, corpus.lock, exemptions.toml, the generated
+# workflow, harness.toml, harness/, go.mod, go.sum).
+# Branch protection on main: "Require review from Code Owners" (to be enabled).
+*  @ericsssan

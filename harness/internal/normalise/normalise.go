@@ -20,6 +20,7 @@ package normalise
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -358,7 +359,13 @@ func (p *parser) intersection() node {
 	if !ordered {
 		sortNodes(members)
 	}
-	return node{s: joinNodes(members, " & ")}
+	var all []string
+	for n := range seen {
+		all = append(all, n)
+	}
+	// names carry through so a parenthesised intersection can still be
+	// checked against its neighbours.
+	return node{s: joinNodes(members, " & "), names: all}
 }
 
 func sortNodes(ns []node) {
@@ -463,7 +470,7 @@ func (p *parser) primary() node {
 		if inner.shape == sFunc {
 			sh = sParenFunc
 		}
-		return node{s: "(" + inner.s + ")", shape: sh}
+		return node{s: "(" + inner.s + ")", shape: sh, names: inner.names}
 	case "<":
 		return p.function("")
 	case "[":
@@ -823,6 +830,7 @@ func (p *parser) member() (s, name string, call bool) {
 	}
 	name = p.memberName()
 	s = name
+	name = canonicalName(name)
 	if p.eat("?") {
 		s += "?"
 	}
@@ -833,6 +841,26 @@ func (p *parser) member() (s, name string, call bool) {
 		return prefix + s + ": " + p.typ().s, name, false
 	}
 	return prefix + s, name, false
+}
+
+// canonicalName maps a member name to the key TypeScript uses for it, so
+// `"f"`, `'f'` and `f` (or `1`, `1.0` and `"1"`) count as one name in the
+// shared-name check. It is used only for that check, never printed.
+func canonicalName(n string) string {
+	if len(n) >= 2 && (n[0] == '"' || n[0] == '\'') && n[len(n)-1] == n[0] {
+		n = n[1 : len(n)-1]
+		if !strings.ContainsRune(n, '\\') {
+			return n
+		}
+		if u, err := strconv.Unquote(`"` + strings.ReplaceAll(n, `\'`, `'`) + `"`); err == nil {
+			return u
+		}
+		return n
+	}
+	if f, err := strconv.ParseFloat(strings.ReplaceAll(n, "_", ""), 64); err == nil && n != "" && n[0] != '[' {
+		return strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return n
 }
 
 func (p *parser) isMemberName(off int) bool {
