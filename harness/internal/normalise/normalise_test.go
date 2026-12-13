@@ -18,6 +18,7 @@ var same = [][3]string{
 	{"(x: A | B) => C", "(x: B | A) => C", "union in a parameter's type"},
 	{"`a${B | A}`", "`a${A | B}`", "${...} is a type position"},
 	{"A & B", "B & A", "intersection of non-function members"},
+	{"{ a: A; } & { b: B; }", "{ b: B; } & { a: A; }", "object literals with no shared member name"},
 	{"{ [K in A | B]: C }", "{ [K in B | A]: C }", "mapped type key constraint"},
 	{"T extends (infer U extends A | B) ? U : C", "T extends (infer U extends B | A) ? U : C", "infer constraint inside a conditional is a type position"},
 	{"(x: unknown) => x is A | B", "(x: unknown) => x is B | A", "type after is is a type position"},
@@ -41,6 +42,9 @@ var different = [][3]string{
 	{"((x: string) => 1) & ((x: number) => 2)", "((x: number) => 2) & ((x: string) => 1)", "overload order in an intersection matters"},
 	{"{ (x: string): 1 } & { (x: number): 2 }", "{ (x: number): 2 } & { (x: string): 1 }", "call signatures in object literals are overloads too"},
 	{"{ (x: number): 2 } & { (x: string): 1 }", "{ (x: string): 1 } & { (x: number): 2 }", "same, swapped"},
+	{"{ f(x: string): 1; } & { f(x: number): 2; }", "{ f(x: number): 2; } & { f(x: string): 1; }", "methods of the same name in an intersection are overloads"},
+	{"{ f: (x: string) => 1; } & { f: (x: number) => 2; }", "{ f: (x: number) => 2; } & { f: (x: string) => 1; }", "function-typed properties of the same name intersect in order"},
+	{"{ f?: A; } & { f: B; }", "{ f: B; } & { f?: A; }", "a shared member name keeps order even when optional"},
 }
 
 func TestDesignTables(t *testing.T) {

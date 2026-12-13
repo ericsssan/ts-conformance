@@ -8,7 +8,8 @@
 //     the literal parts of template literal types is never changed;
 //  2. union and intersection members are sorted, recursively, in every type
 //     position (intersections with a function, constructor or callable object
-//     member keep their order);
+//     member, or with object literals that share a member name, keep their
+//     order);
 //  3. `;` and `,` between object type members are the same separator.
 //
 // A string the grammar does not cover gets rule 1 only (runs of whitespace
@@ -25,7 +26,7 @@ import (
 )
 
 // Version is recorded in every result (normaliser_version).
-const Version = "1"
+const Version = "2"
 
 // Normalise returns the normal form of a type string.
 func Normalise(s string) string {
@@ -248,6 +249,7 @@ const (
 type node struct {
 	s     string
 	shape shape
+	names []string // member names of an object type literal (not index or call signatures)
 }
 
 type parser struct {
@@ -335,9 +337,22 @@ func (p *parser) intersection() node {
 		return members[0]
 	}
 	ordered := false
+	seen := map[string]bool{}
 	for _, m := range members {
 		if m.shape == sFunc || m.shape == sParenFunc || m.shape == sCallable {
 			ordered = true
+		}
+		// Object literals that share a member name: the intersected member
+		// can be an overloaded method, so order matters there too.
+		own := map[string]bool{}
+		for _, n := range m.names {
+			if seen[n] && !own[n] {
+				ordered = true
+			}
+			own[n] = true
+		}
+		for n := range own {
+			seen[n] = true
 		}
 	}
 	if !ordered {
@@ -713,12 +728,15 @@ func (p *parser) object() node {
 	if n, ok := p.mapped(); ok {
 		return n
 	}
-	var members []string
+	var members, names []string
 	callable := false
 	for !p.is(0, "}") {
-		m, call := p.member()
+		m, name, call := p.member()
 		callable = callable || call
 		members = append(members, m)
+		if name != "" {
+			names = append(names, name)
+		}
 		if !isSep(p.peek(0)) {
 			break
 		}
@@ -732,7 +750,7 @@ func (p *parser) object() node {
 	if callable {
 		sh = sCallable
 	}
-	return node{s: "{ " + strings.Join(members, "; ") + "; }", shape: sh}
+	return node{s: "{ " + strings.Join(members, "; ") + "; }", shape: sh, names: names}
 }
 
 // mapped parses `{ [K in C as N]: T }` after the `{` if it is one.
@@ -774,15 +792,16 @@ func (p *parser) mapped() (node, bool) {
 	return node{s: s + "; }"}, true
 }
 
-// member parses one object type member. call reports a call or construct
-// signature.
-func (p *parser) member() (s string, call bool) {
+// member parses one object type member. name is the member's name (empty
+// for call, construct and index signatures); call reports a call or
+// construct signature.
+func (p *parser) member() (s, name string, call bool) {
 	if p.is(0, "(") || p.is(0, "<") {
-		return p.signature(""), true
+		return p.signature(""), "", true
 	}
 	if p.is(0, "new") && (p.is(1, "(") || p.is(1, "<")) {
 		p.pos++
-		return p.signature("new "), true
+		return p.signature("new "), "", true
 	}
 	prefix := ""
 	if p.is(0, "readonly") && p.isMemberName(1) {
@@ -800,19 +819,20 @@ func (p *parser) member() (s string, call bool) {
 		key := p.typ().s
 		p.expect("]")
 		p.expect(":")
-		return prefix + "[" + name + ": " + key + "]: " + p.typ().s, false
+		return prefix + "[" + name + ": " + key + "]: " + p.typ().s, "", false
 	}
-	name := p.memberName()
+	name = p.memberName()
+	s = name
 	if p.eat("?") {
-		name += "?"
+		s += "?"
 	}
 	if p.is(0, "(") || p.is(0, "<") {
-		return prefix + name + p.signature(""), false
+		return prefix + s + p.signature(""), name, false
 	}
 	if p.eat(":") {
-		return prefix + name + ": " + p.typ().s, false
+		return prefix + s + ": " + p.typ().s, name, false
 	}
-	return prefix + name, false
+	return prefix + s, name, false
 }
 
 func (p *parser) isMemberName(off int) bool {
