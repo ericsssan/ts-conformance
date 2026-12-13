@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -344,4 +345,33 @@ func TestCleanupLogQuoted(t *testing.T) {
 	if strings.ContainsRune(got, 0x1b) || len(got) > 700 || !strings.Contains(got, `"docker rm --force n"`) {
 		t.Errorf("log line %q", got)
 	}
+}
+
+// TestContainerKillBeforeStarted: a signal between Start and Started kills
+// the runtime client and removes the container.
+func TestContainerKillBeforeStarted(t *testing.T) {
+	var calls []string
+	c := &Container{Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1,
+		run: func(a ...string) ([]byte, error) { calls = append(calls, strings.Join(a, " ")); return nil, nil }}
+	if _, err := c.Command([]string{"/a"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	name := c.name
+	cmd := exec.Command("/bin/sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	c.cmd = cmd
+	c.Kill(nil)
+	var ws syscall.WaitStatus
+	if p, err := syscall.Wait4(cmd.Process.Pid, &ws, syscall.WNOHANG, nil); err == nil && p == 0 {
+		cmd.Process.Kill()
+		cmd.Wait()
+		t.Fatal("client still running after Kill(nil)")
+	}
+	if !slices.Contains(calls, "rm --force "+name) {
+		t.Errorf("calls %v", calls)
+	}
+	c.Started(cmd)
 }

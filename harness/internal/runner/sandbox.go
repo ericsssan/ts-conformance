@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,7 +119,10 @@ func (l *Local) Kill(cmd *exec.Cmd) {
 		if cmd.Process != nil {
 			pid = cmd.Process.Pid
 		}
-		home = cmd.Dir
+		if d := cmd.Dir; filepath.Dir(d) == filepath.Clean(os.TempDir()) &&
+			strings.HasPrefix(filepath.Base(d), "ts-conformance-home-") {
+			home = d
+		}
 	}
 	l.mu.Unlock()
 	if pid > 0 {
@@ -354,7 +358,8 @@ var harnessStart = time.Now()
 // one hostname and image share the first two); only characters safe in a
 // label value. Its pid label is only meaningful within that namespace.
 // Builds before the pid namespace was added labelled Linux containers
-// without it; Sweep does not remove those, so remove them once by hand:
+// without it; Sweep does not remove those, so remove them once by hand,
+// only while no harness run (from any host sharing the daemon) is active:
 // docker rm --force $(docker ps -aq --filter label=ts-conformance-run).
 func hostID() string {
 	h, _ := os.Hostname()
