@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Harness: `Sandbox.Start` replaces `cmd.Start` plus `Started`; `Local` and `Container` start the command under their lock, refuse after `Kill(nil)` and record the pid, so `Kill(nil)` never reads `cmd.Process` while `Start` writes it (`startedPid` and its data race are gone); `TestLocalStartKillRace` races `Start` against `Kill(nil)` under `-race`; the container kill test retries `Wait4` on `EINTR` and treats only `ECHILD` as already reaped (#23).
 - Harness: `TestContainerKillBeforeStarted` polls up to 1 s for the killed client instead of one `WNOHANG` check; a test that a pipe-setup error kills the command; `startedPid` comment calls its unsynchronised read a documented data race, harmless on the signal path (#17).
 - Normaliser shared-name check: hex, octal and binary numeric names, JavaScript number printing (`0.000001`, `1e+21`), ES `\u{...}` escapes, computed names compared after whitespace normalisation, and member names carried through a parenthesised union (#19).
 - Normaliser version 2: an intersection of object type literals that share a member name (`{ f(x: string): 1 } & { f(x: number): 2 }`, or the `f: (x) => ...` property form) is no longer sorted, so swapped overloads stop matching (results scored with normaliser v1 and v2 are not directly comparable); `.github/CODEOWNERS` for every path (requests the maintainer's review, does not block merges); DESIGN wording for vendored `.cargo/`, `go mod download` checks, the build output directory open and `docker rm -f`, the stdout cap and `answers-B.zip` (#7).

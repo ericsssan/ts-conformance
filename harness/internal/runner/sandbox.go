@@ -28,9 +28,10 @@ type Sandbox interface {
 	// Kill kills the adapter and everything it started, and releases what
 	// Command set up. It is called once per started command.
 	Kill(cmd *exec.Cmd)
-	// Started is called once cmd has started (cmd.Process is set); after
-	// Kill(nil) it kills cmd.
-	Started(cmd *exec.Cmd)
+	// Start starts cmd (from Command) under the sandbox's lock and records
+	// its pid, so Kill(nil) from a signal handler never reads cmd.Process
+	// while cmd.Start writes it. After Kill(nil) it starts nothing.
+	Start(cmd *exec.Cmd) error
 	// BeginRequest marks the start of one request; OOMKilled reports only
 	// OOM kills after the latest mark.
 	BeginRequest()
@@ -56,7 +57,7 @@ type Local struct {
 	mu     sync.Mutex // Kill may come from a signal handler
 	home   string
 	cmd    *exec.Cmd
-	pid    int  // cmd's pid once Started
+	pid    int  // cmd's pid once Start returned
 	closed bool // Kill(nil) ran: start nothing more
 }
 
@@ -85,16 +86,19 @@ func (l *Local) Command(argv, env []string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func (l *Local) Started(cmd *exec.Cmd) {
+func (l *Local) Start(cmd *exec.Cmd) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		return
+		return errClosed
+	}
+	if err := cmd.Start(); err != nil {
+		return err
 	}
 	if cmd == l.cmd {
 		l.pid = cmd.Process.Pid
 	}
+	return nil
 }
 
 // Kill kills cmd's process group, or with a nil cmd (a signal handler) the
@@ -109,9 +113,6 @@ func (l *Local) Kill(cmd *exec.Cmd) {
 	}
 	if cmd == nil || cmd == l.cmd {
 		pid, home = l.pid, l.home
-		if pid == 0 && cmd == nil {
-			pid = startedPid(l.cmd)
-		}
 		l.cmd, l.pid, l.home = nil, 0, ""
 	} else {
 		// A stale command of the caller's own goroutine: its HOME is its
@@ -133,18 +134,6 @@ func (l *Local) Kill(cmd *exec.Cmd) {
 	if home != "" {
 		os.RemoveAll(home)
 	}
-}
-
-// startedPid returns cmd's pid if Start has set it, else 0. A signal can
-// come between cmd.Start and Started; then only cmd.Process knows the pid.
-// The read is unsynchronised with Start: a documented data race, harmless on
-// the signal path because the harness exits next, and a nil Process means Start has not
-// returned, so Started will see closed and kill the command itself.
-func startedPid(cmd *exec.Cmd) int {
-	if cmd == nil || cmd.Process == nil {
-		return 0
-	}
-	return cmd.Process.Pid
 }
 
 var errClosed = errors.New("sandbox: killed by a signal")
@@ -202,7 +191,7 @@ type Container struct {
 	mu   sync.Mutex // guards name, cmd, pid, closed: Kill may come from a signal handler
 	name string
 	cmd  *exec.Cmd // the runtime client of name
-	// pid is the client pid once Started. Only Kill clears it, so a reused
+	// pid is the client pid once Start returned. Only Kill clears it, so a reused
 	// pgid could be SIGKILLed in a tiny window; accepted.
 	pid    int
 	closed bool // Kill(nil) ran: start nothing more
@@ -327,16 +316,19 @@ func (c *Container) Command(argv, env []string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func (c *Container) Started(cmd *exec.Cmd) {
+func (c *Container) Start(cmd *exec.Cmd) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		return
+		return errClosed
+	}
+	if err := cmd.Start(); err != nil {
+		return err
 	}
 	if cmd == c.cmd {
 		c.pid = cmd.Process.Pid
 	}
+	return nil
 }
 
 const (
@@ -513,7 +505,7 @@ func oomKills(events string) int64 {
 // that left the adapter's process group survives) and removes it. It is
 // safe to call from a signal handler with a nil cmd. Then the runtime
 // client may still be creating the container (the signal came just after
-// Start), so Kill(nil) kills the client, waits for it to exit, and runs
+// Start returned), so Kill(nil) kills the client, waits for it to exit, and runs
 // rm --force once more.
 func (c *Container) Kill(cmd *exec.Cmd) {
 	pid := 0
@@ -525,9 +517,6 @@ func (c *Container) Kill(cmd *exec.Cmd) {
 	}
 	if cmd == nil || cmd == c.cmd {
 		pid = c.pid
-		if pid == 0 && cmd == nil {
-			pid = startedPid(c.cmd)
-		}
 		c.cmd, c.pid = nil, 0
 	} else if cmd.Process != nil {
 		pid = cmd.Process.Pid
