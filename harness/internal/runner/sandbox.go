@@ -137,8 +137,8 @@ func (l *Local) Kill(cmd *exec.Cmd) {
 
 // startedPid returns cmd's pid if Start has set it, else 0. A signal can
 // come between cmd.Start and Started; then only cmd.Process knows the pid.
-// The read is unsynchronised with Start, which is acceptable in the signal
-// path: the harness exits next, and a nil Process means Start has not
+// The read is unsynchronised with Start: a documented data race, harmless on
+// the signal path because the harness exits next, and a nil Process means Start has not
 // returned, so Started will see closed and kill the command itself.
 func startedPid(cmd *exec.Cmd) int {
 	if cmd == nil || cmd.Process == nil {

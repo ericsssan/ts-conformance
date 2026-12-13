@@ -364,11 +364,17 @@ func TestContainerKillBeforeStarted(t *testing.T) {
 	}
 	c.cmd = cmd
 	c.Kill(nil)
+	// SIGKILL is asynchronous: poll for up to 1 s before calling it a failure.
 	var ws syscall.WaitStatus
-	if p, err := syscall.Wait4(cmd.Process.Pid, &ws, syscall.WNOHANG, nil); err == nil && p == 0 {
-		cmd.Process.Kill()
-		cmd.Wait()
-		t.Fatal("client still running after Kill(nil)")
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if p, err := syscall.Wait4(cmd.Process.Pid, &ws, syscall.WNOHANG, nil); err != nil || p != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cmd.Process.Kill()
+			cmd.Wait()
+			t.Fatal("client still running 1 s after Kill(nil)")
+		}
 	}
 	if !slices.Contains(calls, "rm --force "+name) {
 		t.Errorf("calls %v", calls)

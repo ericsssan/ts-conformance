@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -319,6 +320,56 @@ func TestConsecutiveFailures(t *testing.T) {
 	for _, mode := range []string{"exit", "ok", "exit", "parse"} {
 		if _, err := r2.Run(req("compiler/a", map[string]string{"mode": mode})); err != nil {
 			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+}
+
+// pipeFailSandbox returns commands whose stream field `which` is already
+// set, so the matching cmd.XxxPipe call fails, and records Kill calls.
+type pipeFailSandbox struct {
+	*Local
+	which  int
+	killed []*exec.Cmd
+}
+
+func (s *pipeFailSandbox) Command(argv, env []string) (*exec.Cmd, error) {
+	cmd, err := s.Local.Command(argv, env)
+	if err != nil {
+		return nil, err
+	}
+	switch s.which {
+	case 0:
+		cmd.Stdin = strings.NewReader("")
+	case 1:
+		cmd.Stdout = io.Discard
+	case 2:
+		cmd.Stderr = io.Discard
+	}
+	return cmd, nil
+}
+
+func (s *pipeFailSandbox) Kill(cmd *exec.Cmd) {
+	s.killed = append(s.killed, cmd)
+	s.Local.Kill(cmd)
+}
+
+// TestKillAfterPipeError: a pipe-setup error kills (releases) the command
+// it was set up for, and nothing is started.
+func TestKillAfterPipeError(t *testing.T) {
+	for which := 0; which < 3; which++ {
+		sb := &pipeFailSandbox{Local: &Local{}, which: which}
+		r, err := New([]string{"/bin/cat"}, sb, nil, lim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.start(); err == nil {
+			t.Fatalf("pipe %d: start succeeded", which)
+		}
+		if len(sb.killed) != 1 || sb.killed[0] == nil || sb.killed[0].Process != nil {
+			t.Errorf("pipe %d: Kill calls %v", which, sb.killed)
+		}
+		if r.cmd != nil {
+			t.Errorf("pipe %d: r.cmd set", which)
 		}
 	}
 }
