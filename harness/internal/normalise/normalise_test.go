@@ -56,6 +56,8 @@ var different = [][3]string{
 	{"{ 1e21(x: string): 1; } & { \"1e+21\"(x: number): 2; }", "{ \"1e+21\"(x: number): 2; } & { 1e21(x: string): 1; }", "a large number prints in exponent form as JavaScript does"},
 	{"{ \"\\u{66}\"(x: string): 1; } & { f(x: number): 2; }", "{ f(x: number): 2; } & { \"\\u{66}\"(x: string): 1; }", "an ES \\u{...} escape is unquoted"},
 	{"{ [k](x: string): 1; } & { [ k ](x: number): 2; }", "{ [ k ](x: number): 2; } & { [k](x: string): 1; }", "computed names compare after whitespace normalisation"},
+	{"{ 9007199254740993(x: string): 1; } & { \"9007199254740992\"(x: number): 2; }", "{ \"9007199254740992\"(x: number): 2; } & { 9007199254740993(x: string): 1; }", "an integer above 2^53 compares by its float64 value"},
+	{"{ 0x10000000000000000(x: string): 1; } & { \"18446744073709552000\"(x: number): 2; }", "{ \"18446744073709552000\"(x: number): 2; } & { 0x10000000000000000(x: string): 1; }", "a hex name too big for int64 compares by its float64 value"},
 	{"({ f(x: string): 1; } | B) & { f(x: number): 2; }", "{ f(x: number): 2; } & ({ f(x: string): 1; } | B)", "a parenthesised union keeps its member names"},
 }
 
@@ -120,5 +122,28 @@ func TestFallback(t *testing.T) {
 	}
 	if got := Normalise(`"unterminated  `); got != `"unterminated` {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestCanonicalName(t *testing.T) {
+	for _, c := range [][2]string{
+		{`"\u{66}"`, "f"},
+		{`"\\u{66}"`, `\u{66}`},
+		{`"\\\u{66}"`, `\f`},
+		{"0x10", "16"},
+		{"9007199254740993", "9007199254740992"},
+		{"0x10000000000000000", "18446744073709552000"},
+		{"0.000001", "0.000001"},
+		{"1e-7", "1e-7"},
+		{".5", "0.5"},
+		{"-1", "-1"},
+		{"inf", "inf"},
+		{"Infinity", "Infinity"},
+		{"NaN", "NaN"},
+		{"_1", "_1"},
+	} {
+		if got := canonicalName(c[0]); got != c[1] {
+			t.Errorf("canonicalName(%s) = %q, want %q", c[0], got, c[1])
+		}
 	}
 }

@@ -20,6 +20,7 @@ package normalise
 
 import (
 	"math"
+	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -865,17 +866,28 @@ func canonicalName(n string) string {
 		}
 		return n
 	}
-	if n == "" || n[0] == '[' {
-		return n
+	d := strings.TrimPrefix(n, "-")
+	if d == "" || !(d[0] >= '0' && d[0] <= '9' || d[0] == '.') {
+		return n // not numeric: identifiers, computed names, inf, _1
 	}
-	d := strings.ReplaceAll(n, "_", "")
-	if i, err := strconv.ParseInt(d, 0, 64); err == nil {
-		return strconv.FormatInt(i, 10)
+	d = strings.ReplaceAll(d, "_", "")
+	var f float64
+	if len(d) > 1 && d[0] == '0' && strings.ContainsRune("xXoObB", rune(d[1])) {
+		i, ok := new(big.Int).SetString(d, 0)
+		if !ok {
+			return n
+		}
+		f, _ = new(big.Float).SetInt(i).Float64()
+	} else {
+		var err error
+		if f, err = strconv.ParseFloat(d, 64); err != nil {
+			return n
+		}
 	}
-	if f, err := strconv.ParseFloat(d, 64); err == nil {
-		return jsNumber(f)
+	if n[0] == '-' {
+		f = -f
 	}
-	return n
+	return jsNumber(f)
 }
 
 // unicodeEscapes replaces ES `\u{HEX}` escapes, which strconv.Unquote does
@@ -887,6 +899,16 @@ func unicodeEscapes(s string) string {
 		if i < 0 {
 			b.WriteString(s)
 			return b.String()
+		}
+		k := i
+		for k > 0 && s[k-1] == '\\' {
+			k--
+		}
+		if (i-k)%2 == 1 {
+			// The backslash is itself escaped: `\\u{` is not an escape.
+			b.WriteString(s[:i+3])
+			s = s[i+3:]
+			continue
 		}
 		j := strings.IndexByte(s[i:], '}')
 		r, err := strconv.ParseUint(s[i+3:i+max(j, 3)], 16, 32)
@@ -901,7 +923,7 @@ func unicodeEscapes(s string) string {
 }
 
 // jsNumber prints f the way JavaScript's Number-to-string does: plain
-// decimal for 1e-7 < |f| < 1e21, exponent form (`1e-7`, `1e+21`) otherwise.
+// decimal for 1e-6 <= |f| < 1e21, exponent form (`1e-7`, `1e+21`) otherwise.
 func jsNumber(f float64) string {
 	if a := math.Abs(f); a == 0 || (a >= 1e-6 && a < 1e21) {
 		return strconv.FormatFloat(f, 'f', -1, 64)
