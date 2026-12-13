@@ -206,14 +206,17 @@ func (r *Runner) start() error {
 	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
+		r.sb.Kill(cmd)
 		return err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
+		r.sb.Kill(cmd)
 		return err
 	}
 	errp, err := cmd.StderrPipe()
 	if err != nil {
+		r.sb.Kill(cmd)
 		return err
 	}
 	if err := cmd.Start(); err != nil {
@@ -223,11 +226,13 @@ func (r *Runner) start() error {
 	r.sb.Started(cmd)
 	r.cmd, r.stdin = cmd, in
 	r.stdout = bufio.NewReaderSize(out, 64<<10)
-	r.stderr = &capBuffer{max: r.lim.StderrBytes}
-	r.exited = make(chan struct{})
+	// The copier gets its own buffer and channel: after a restart r.stderr
+	// and r.exited belong to the next adapter.
+	stderr, exited := &capBuffer{max: r.lim.StderrBytes}, make(chan struct{})
+	r.stderr, r.exited = stderr, exited
 	go func() {
-		io.Copy(r.stderr, errp)
-		close(r.exited)
+		io.Copy(stderr, errp)
+		close(exited)
 	}()
 	return nil
 }
@@ -244,6 +249,8 @@ func (r *Runner) kill() {
 	r.sb.Kill(r.cmd)
 	r.stdin.Close()
 	r.cmd.Wait()
+	// Wait closed the stderr pipe; let the copier finish before a restart.
+	<-r.exited
 	r.cmd = nil
 	r.Restarts++
 }
