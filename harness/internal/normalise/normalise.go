@@ -19,6 +19,7 @@
 package normalise
 
 import (
+	"errors"
 	"math"
 	"math/big"
 	"sort"
@@ -870,17 +871,26 @@ func canonicalName(n string) string {
 	if d == "" || !(d[0] >= '0' && d[0] <= '9' || d[0] == '.') {
 		return n // not numeric: identifiers, computed names, inf, _1
 	}
+	base := 10
+	if len(d) > 1 && d[0] == '0' {
+		switch {
+		case strings.ContainsRune("xXoObB", rune(d[1])):
+			base = 0 // use the explicit radix prefix
+		case strings.Trim(d, "01234567") == "":
+			base = 8 // legacy octal in non-strict JavaScript
+		}
+	}
 	d = strings.ReplaceAll(d, "_", "")
 	var f float64
-	if len(d) > 1 && d[0] == '0' && strings.ContainsRune("xXoObB", rune(d[1])) {
-		i, ok := new(big.Int).SetString(d, 0)
+	if base != 10 {
+		i, ok := new(big.Int).SetString(d, base)
 		if !ok {
 			return n
 		}
 		f, _ = new(big.Float).SetInt(i).Float64()
 	} else {
 		var err error
-		if f, err = strconv.ParseFloat(d, 64); err != nil {
+		if f, err = strconv.ParseFloat(d, 64); err != nil && !errors.Is(err, strconv.ErrRange) {
 			return n
 		}
 	}
@@ -925,7 +935,15 @@ func unicodeEscapes(s string) string {
 // jsNumber prints f the way JavaScript's Number-to-string does: plain
 // decimal for 1e-6 <= |f| < 1e21, exponent form (`1e-7`, `1e+21`) otherwise.
 func jsNumber(f float64) string {
-	if a := math.Abs(f); a == 0 || (a >= 1e-6 && a < 1e21) {
+	switch {
+	case f == 0:
+		return "0"
+	case math.IsInf(f, 1):
+		return "Infinity"
+	case math.IsInf(f, -1):
+		return "-Infinity"
+	}
+	if a := math.Abs(f); a >= 1e-6 && a < 1e21 {
 		return strconv.FormatFloat(f, 'f', -1, 64)
 	}
 	s := strconv.FormatFloat(f, 'e', -1, 64)
