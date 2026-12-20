@@ -255,6 +255,8 @@ Within a type position, `|` at bracket depth 0 splits union members and `&` spli
 
 For the shared-name check, an unquoted numeric member name can have a leading `-` before the digit or decimal point. Decimal, hexadecimal, octal and binary names compare by their JavaScript number strings. For example, `0x10` compares as `"16"` and `1e21` as `"1e+21"`. A leading zero followed only by octal digits uses the non-strict JavaScript legacy octal rule, so `010` compares as `"8"`. Overflow compares as `"Infinity"` or `"-Infinity"` according to sign, and `-0` compares as `"0"`. The normalised output retains the original spelling of numeric member names.
 
+Quoted member names compare by their UTF-16 code units. A lone surrogate escape keeps its own code unit, distinct from U+FFFD, and a valid surrogate pair compares equal to the corresponding supplementary character. The normalised output retains the original quoted spelling.
+
 Test cases that ship with the normaliser (left and right must normalise to the same string):
 
 | Left | Right | Why |

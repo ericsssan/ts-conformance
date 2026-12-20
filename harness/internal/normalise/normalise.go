@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -854,18 +855,7 @@ func (p *parser) member() (s, name string, call bool) {
 // shared-name check. It is used only for that check, never printed.
 func canonicalName(n string) string {
 	if len(n) >= 2 && (n[0] == '"' || n[0] == '\'') && n[len(n)-1] == n[0] {
-		n = n[1 : len(n)-1]
-		if !strings.ContainsRune(n, '\\') {
-			return n
-		}
-		n = unicodeEscapes(n)
-		if !strings.ContainsRune(n, '\\') {
-			return n
-		}
-		if u, err := strconv.Unquote(`"` + strings.ReplaceAll(n, `\'`, `'`) + `"`); err == nil {
-			return u
-		}
-		return n
+		return unquoteName(n[1:len(n)-1], n[0])
 	}
 	d := strings.TrimPrefix(n, "-")
 	if d == "" || !(d[0] >= '0' && d[0] <= '9' || d[0] == '.') {
@@ -900,36 +890,63 @@ func canonicalName(n string) string {
 	return jsNumber(f)
 }
 
-// unicodeEscapes replaces ES `\u{HEX}` escapes, which strconv.Unquote does
-// not know, with the character itself.
-func unicodeEscapes(s string) string {
+// unquoteName builds a comparison key in WTF-8: paired surrogates encode
+// as one scalar, and lone surrogates keep their own three-byte sequences.
+// The parser only prints the original token, so these bytes stay internal.
+func unquoteName(s string, quote byte) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
 	var b strings.Builder
-	for {
-		i := strings.Index(s, `\u{`)
-		if i < 0 {
-			b.WriteString(s)
-			return b.String()
+	for rest := s; rest != ""; {
+		var r rune
+		if strings.HasPrefix(rest, `\u`) {
+			var ok bool
+			r, rest, ok = unicodeEscape(rest)
+			if !ok {
+				return s
+			}
+			if r >= 0xD800 && r <= 0xDBFF && strings.HasPrefix(rest, `\u`) {
+				low, tail, ok := unicodeEscape(rest)
+				if ok && low >= 0xDC00 && low <= 0xDFFF {
+					r, rest = utf16.DecodeRune(r, low), tail
+				}
+			}
+		} else if strings.HasPrefix(rest, `\'`) || strings.HasPrefix(rest, `\"`) {
+			r, rest = rune(rest[1]), rest[2:]
+		} else {
+			var err error
+			r, _, rest, err = strconv.UnquoteChar(rest, quote)
+			if err != nil {
+				return s
+			}
 		}
-		k := i
-		for k > 0 && s[k-1] == '\\' {
-			k--
-		}
-		if (i-k)%2 == 1 {
-			// The backslash is itself escaped: `\\u{` is not an escape.
-			b.WriteString(s[:i+3])
-			s = s[i+3:]
+		if utf16.IsSurrogate(r) {
+			b.WriteByte(0xE0 | byte(r>>12))
+			b.WriteByte(0x80 | byte(r>>6)&0x3F)
+			b.WriteByte(0x80 | byte(r)&0x3F)
 			continue
 		}
-		j := strings.IndexByte(s[i:], '}')
-		r, err := strconv.ParseUint(s[i+3:i+max(j, 3)], 16, 32)
-		if j < 0 || err != nil || r > unicode.MaxRune {
-			b.WriteString(s)
-			return b.String()
-		}
-		b.WriteString(s[:i])
-		b.WriteRune(rune(r))
-		s = s[i+j+1:]
+		b.WriteRune(r)
 	}
+	return b.String()
+}
+
+// unicodeEscape reads a leading \uXXXX or \u{...}, including surrogate values.
+func unicodeEscape(s string) (rune, string, bool) {
+	s = s[2:]
+	digits := 4
+	end := 4
+	if strings.HasPrefix(s, "{") {
+		s = s[1:]
+		digits = strings.IndexByte(s, '}')
+		end = digits + 1
+	}
+	if digits < 0 || end > len(s) {
+		return 0, "", false
+	}
+	r, err := strconv.ParseUint(s[:digits], 16, 32)
+	return rune(r), s[end:], err == nil && r <= unicode.MaxRune
 }
 
 // jsNumber prints f the way JavaScript's Number-to-string does: plain

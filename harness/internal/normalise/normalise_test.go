@@ -190,3 +190,37 @@ func TestNumericMemberNames(t *testing.T) {
 		})
 	}
 }
+
+func TestSurrogateMemberNames(t *testing.T) {
+	for _, c := range []struct {
+		name, first, second string
+		shared              bool
+	}{
+		{"distinct lone units", `"\u{D800}"`, `"\u{DC00}"`, false},
+		{"distinct fixed-width units", `"\uD800"`, `"\uD801"`, false},
+		{"lone unit and replacement character", `"\u{DC00}"`, `"�"`, false},
+		{"same lone unit across escape forms", `"p\uD800x"`, `'p\u{d800}x'`, true},
+		{"same low unit across escape forms", `"\u{DC00}"`, `'\uDC00'`, true},
+		{"escaped backslash", `"\\uD800"`, `"\uD800"`, false},
+		{"real replacement character", `"\uFFFD"`, `"�"`, true},
+		{"paired units and scalar escape", `"\uD83D\uDE00"`, `"\u{1F600}"`, true},
+		{"mixed pair and literal scalar", `"\u{D83D}\uDE00"`, `"😀"`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			left := "{ " + c.first + "(x: string): 1; }"
+			right := "{ " + c.second + "(x: number): 2; }"
+			forward := left + " & " + right
+			reverse := right + " & " + left
+			wantForward, wantReverse := forward, reverse
+			if !c.shared {
+				wantForward = min(forward, reverse)
+				wantReverse = wantForward
+			}
+			for _, order := range [][2]string{{forward, wantForward}, {reverse, wantReverse}} {
+				if got, ok := Parse(order[0]); !ok || got != order[1] {
+					t.Errorf("Parse(%s) = %q, %v; want %q, true", order[0], got, ok, order[1])
+				}
+			}
+		})
+	}
+}
