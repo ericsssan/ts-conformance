@@ -164,8 +164,8 @@ The adapter replies with one JSON line:
 - `type: null` means the checker declined: it has no answer for that node. `reason` is free text (`unsupported`, `no-node`, `unknown`) and is shown in drill-downs.
 - Result ids: an id that was queried but is missing from the reply counts as declined with reason `missing`. A reply that repeats an id, or contains an id that was not queried for this test, is a protocol error: the whole test is scored as no answers with status `protocol-error`.
 - An adapter declares in `adapter.toml` any placeholder strings its checker prints when it does not know a type (for example `unknown` used as "gave up"). The harness treats those as `null` for coverage. A placeholder that is also a real answer for some expressions must not be declared; the checker's results then count as given.
-- `status` other than `ok` (`crash`, `parse-error`, `unsupported-options`) means no results for that test. The harness adds its own statuses: `timeout`, `oom`, `output-limit`, `disk-limit`, `protocol-error`, `invalid-path`.
-- If the adapter exceeds a limit, the harness kills it, scores the test as no answers, records the reason (`timeout`, `oom`, `output-limit`, `disk-limit`), and restarts the adapter for the next test.
+- `status` other than `ok` (`crash`, `parse-error`, `unsupported-options`) means no results for that test. The harness adds its own statuses: `timeout`, `oom`, `output-limit`, `protocol-error`, `invalid-path`.
+- When the runner detects a timeout, OOM kill or stdout limit, it kills the adapter, scores the test as no answers with the corresponding status, and restarts the adapter for the next test if the run continues.
 
 Limits are enforced from outside the adapter; an adapter's own settings are never trusted for this. On the Linux CI runners the adapter runs in a container started by the harness, which gives each limit a named mechanism:
 
@@ -173,7 +173,7 @@ Limits are enforced from outside the adapter; an adapter's own settings are neve
 - **Network.** `docker run --network none`: no network interfaces except loopback. (Running without Docker, the equivalent is `unshare --net` around the adapter.)
 - **Kill.** The container is its own cgroup v2 group. On timeout the harness kills the whole cgroup (`docker kill`, which uses the cgroup; `cgroup.kill` when run without Docker), so processes that `setsid` or double-fork out of the process group die too. `--pids-limit 512` caps process count.
 - **Memory.** `--memory 4g --memory-swap 4g` (cgroup `memory.max`). An OOM kill is scored as `oom`.
-- **Disk.** The working directory is a size-limited tmpfs (`--tmpfs /work:size=1g`); writing past it fails inside the adapter and the test is scored as `disk-limit`.
+- **Disk.** The working directory is a size-limited tmpfs (`--tmpfs /work:size=1g`). A full tmpfs causes writes to fail inside the adapter. If the adapter exits before sending a complete reply and the runner sees the resulting I/O error, the harness counts one test as `crash`, records no answers with reason `crash` for each query, and cleans up the adapter. If the reply deadline fires first, the status is `timeout`. In either case a runtime `OOMKilled` report or a rise in the cgroup's `oom_kill` counter during the request takes precedence and the status is `oom`. A complete reply is scored by the usual protocol rules. The runner does not emit a separate `disk-limit` status.
 - **Output.** The harness reads stdout itself and stops at the byte and line-length caps (`output-limit`): it then kills the container (or the local process group) rather than draining further output; stderr is kept up to its cap for the log and otherwise discarded.
 - **Privileges.** Non-root user, `--cap-drop ALL`, `--security-opt no-new-privileges`.
 
@@ -220,7 +220,7 @@ Also reported, but not headline metrics:
 
 - **Wrong**: covered minus normalised match. A confident, different answer.
 - **Precision**: normalised match / covered. How often an answer is right when one is given. Shown so a checker that answers few expressions correctly is not hidden by low coverage, and one that answers everything is not flattered by high coverage. Undefined (shown as "n/a") when coverage is 0. Always shown next to the count of declined entries (`null` answers, including `missing`).
-- Counts of tests by status: `ok`, `crash`, `parse-error`, `unsupported-options`, `timeout`, `oom`, `output-limit`, `disk-limit`, `protocol-error`, `invalid-path`.
+- Counts of tests by status: `ok`, `crash`, `parse-error`, `unsupported-options`, `timeout`, `oom`, `output-limit`, `protocol-error`, `invalid-path`.
 - Counts of ambiguous and unanchored reference entries (tier 1 only).
 - **Matches on `any`, `unknown` and `never` reference types**, as a separate count. A checker that falls back to `any` when it gives up would otherwise collect matches wherever tsgo also prints `any` (common in tests with errors).
 - **Error tests.** Entries from tests that have an error baseline (`in_error_test`) are scored like any other, and every metric is also shown with them left out. In those tests tsgo's types reflect error recovery, and `any` is printed differently (CHECKERS.md).
