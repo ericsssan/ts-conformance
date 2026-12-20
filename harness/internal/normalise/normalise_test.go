@@ -1,6 +1,9 @@
 package normalise
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The tables of DESIGN.md 4.2.
 var same = [][3]string{
@@ -137,6 +140,9 @@ func TestCanonicalName(t *testing.T) {
 		{"1e-7", "1e-7"},
 		{".5", "0.5"},
 		{"-1", "-1"},
+		{"1e+", "1e+"},
+		{"1e+400", "Infinity"},
+		{"-1e-400", "0"},
 		{"inf", "inf"},
 		{"Infinity", "Infinity"},
 		{"NaN", "NaN"},
@@ -145,5 +151,42 @@ func TestCanonicalName(t *testing.T) {
 		if got := canonicalName(c[0]); got != c[1] {
 			t.Errorf("canonicalName(%s) = %q, want %q", c[0], got, c[1])
 		}
+	}
+}
+
+func TestNumericMemberNames(t *testing.T) {
+	overflowingHex := "0x1" + strings.Repeat("0", 256)
+	for _, c := range []struct {
+		name, numeric, quoted string
+		shared                bool
+	}{
+		{"legacy octal", "010", `"8"`, true},
+		{"legacy octal is not decimal", "010", `"10"`, false},
+		{"leading zero with non-octal digit", "018", `"18"`, true},
+		{"decimal with separator", "1_000", `"1000"`, true},
+		{"hex overflow", overflowingHex, `"Infinity"`, true},
+		{"negative hex overflow", "-" + overflowingHex, `"-Infinity"`, true},
+		{"decimal overflow", "1e400", `"Infinity"`, true},
+		{"negative decimal overflow", "-1e400", `"-Infinity"`, true},
+		{"opposite infinities", "-1e400", `"Infinity"`, false},
+		{"negative zero", "-0", `"0"`, true},
+		{"quoted negative zero", "-0", `"-0"`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			left := "{ " + c.numeric + "(x: string): 1; }"
+			right := "{ " + c.quoted + "(x: number): 2; }"
+			forward, forwardOK := Parse(left + " & " + right)
+			reverse, reverseOK := Parse(right + " & " + left)
+			if !forwardOK || !reverseOK {
+				t.Fatal("grammar did not apply to both intersections")
+			}
+			if c.shared {
+				if forward != left+" & "+right || reverse != right+" & "+left {
+					t.Errorf("shared names must preserve spelling and order, got %q and %q", forward, reverse)
+				}
+			} else if forward != reverse {
+				t.Errorf("distinct names must sort, got %q and %q", forward, reverse)
+			}
+		})
 	}
 }
