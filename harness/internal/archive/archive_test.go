@@ -15,6 +15,28 @@ import (
 
 var pin = Pin{Tag: "v7.0.2", Commit: strings.Repeat("a", 40), TestsCommit: strings.Repeat("b", 40), Layout: "submodule", Suites: []string{"compiler"}}
 
+func TestFoldKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second string
+		equal               bool
+	}{
+		{"composed and decomposed", "tests/caf\u00e9.ts", "tests/cafe\u0301.ts", true},
+		{"case and composition", "tests/CAF\u00c9.ts", "tests/cafe\u0301.ts", true},
+		{"normalization before folding", "tests/\u0130.ts", "tests/I\u0307.ts", true},
+		{"normalization after folding", "tests/\u01f0.ts", "tests/J\u030c.ts", true},
+		{"case only", "tests/A.ts", "tests/a.ts", true},
+		{"different accents", "tests/caf\u00e9.ts", "tests/caf\u00e8.ts", false},
+		{"compatibility equivalents", "tests/\uff21.ts", "tests/A.ts", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := foldKey(tc.first), foldKey(tc.second)
+			if (first == second) != tc.equal {
+				t.Errorf("foldKey(%q) = %q, foldKey(%q) = %q, want equal = %t", tc.first, first, tc.second, second, tc.equal)
+			}
+		})
+	}
+}
+
 func build(t *testing.T, dir, kind string, files [][2]string) (string, string) {
 	t.Helper()
 	p := filepath.Join(dir, kind+".tar.gz")
@@ -41,7 +63,8 @@ func build(t *testing.T, dir, kind string, files [][2]string) (string, string) {
 }
 
 func TestRoundTripAndDeterminism(t *testing.T) {
-	files := [][2]string{{"types/compiler/a.jsonl", "{}\n"}, {"types/compiler/b(x=1).jsonl", ""}}
+	const decomposedName = "types/compiler/cafe\u0301(x=1).jsonl"
+	files := [][2]string{{"types/compiler/a.jsonl", "{}\n"}, {decomposedName, ""}}
 	p1, s1 := build(t, t.TempDir(), KindAnswers, files)
 	_, s2 := build(t, t.TempDir(), KindAnswers, files)
 	if s1 != s2 {
@@ -73,6 +96,9 @@ func TestRoundTripAndDeterminism(t *testing.T) {
 	}
 	if string(a.Files["types/compiler/a.jsonl"]) != "{}\n" || len(a.Files) != 4 || string(a.Files["LICENSE.txt"]) != "license LICENSE.txt" || strings.Join(strings.Fields(string(a.Manifest.Extra["counts"])), "") != `{"n":2}` {
 		t.Errorf("got %+v", a)
+	}
+	if _, ok := a.Files[decomposedName]; !ok || a.Manifest.Files[decomposedName] == "" {
+		t.Errorf("original name %q missing from files or manifest", decomposedName)
 	}
 	// The trusted hash comes from the lock: empty or different is refused.
 	if _, err := Open(p1, KindAnswers, "", pin); err == nil {
