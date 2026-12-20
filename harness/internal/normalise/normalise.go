@@ -900,7 +900,8 @@ func unquoteName(s string, quote byte) string {
 	var b strings.Builder
 	for rest := s; rest != ""; {
 		var r rune
-		if strings.HasPrefix(rest, `\u`) {
+		switch {
+		case strings.HasPrefix(rest, `\u`):
 			var ok bool
 			r, rest, ok = unicodeEscape(rest)
 			if !ok {
@@ -912,9 +913,11 @@ func unquoteName(s string, quote byte) string {
 					r, rest = utf16.DecodeRune(r, low), tail
 				}
 			}
-		} else if strings.HasPrefix(rest, `\'`) || strings.HasPrefix(rest, `\"`) {
+		case strings.HasPrefix(rest, `\'`), strings.HasPrefix(rest, `\"`), strings.HasPrefix(rest, `\/`):
 			r, rest = rune(rest[1]), rest[2:]
-		} else {
+		case strings.HasPrefix(rest, `\0`) && (len(rest) == 2 || rest[2] < '0' || rest[2] > '9'):
+			r, rest = 0, rest[2:]
+		default:
 			var err error
 			r, _, rest, err = strconv.UnquoteChar(rest, quote)
 			if err != nil {

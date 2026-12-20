@@ -205,6 +205,17 @@ func TestSurrogateMemberNames(t *testing.T) {
 		{"real replacement character", `"\uFFFD"`, `"�"`, true},
 		{"paired units and scalar escape", `"\uD83D\uDE00"`, `"\u{1F600}"`, true},
 		{"mixed pair and literal scalar", `"\u{D83D}\uDE00"`, `"😀"`, true},
+		{"lone unit with NUL and escaped slash", `"\uD800\0x\/"`, `'\u{D800}\x00x/'`, true},
+		{"lone unit with escaped slash", `"\/\uDC00"`, `'/\u{DC00}'`, true},
+		{"hex and Unicode NUL with lone unit", `"\x00\uD800"`, `'\u0000\u{D800}'`, true},
+		{"literal backslash before zero", `"\uD800\\0x"`, `'\u{D800}\0x'`, false},
+		{"literal backslash before slash", `"\uD800\\/"`, `'\u{D800}\/'`, false},
+		{"zero followed by a digit", `"\uD800\01"`, `'\u{D800}\x001'`, false},
+		{"zero followed by a non-octal digit", `"\uD800\09"`, `'\u{D800}\x009'`, false},
+		{"trailing NUL", `"\uD800\0"`, `'\u{D800}\x00'`, true},
+		{"scalar escape and literal scalar with NUL", `"\u{1F600}\0x"`, `'😀\x00x'`, true},
+		{"scalar escape and paired units with NUL", `"\u{1F600}\0x"`, `'\uD83D\uDE00\u0000x'`, true},
+		{"literal scalar and paired units with NUL", `"😀\0x"`, `'\uD83D\uDE00\x00x'`, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			left := "{ " + c.first + "(x: string): 1; }"
