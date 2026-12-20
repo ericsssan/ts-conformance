@@ -190,3 +190,48 @@ func TestNumericMemberNames(t *testing.T) {
 		})
 	}
 }
+
+func TestSurrogateMemberNames(t *testing.T) {
+	for _, c := range []struct {
+		name, first, second string
+		shared              bool
+	}{
+		{"distinct lone units", `"\u{D800}"`, `"\u{DC00}"`, false},
+		{"distinct fixed-width units", `"\uD800"`, `"\uD801"`, false},
+		{"lone unit and replacement character", `"\u{DC00}"`, `"�"`, false},
+		{"same lone unit across escape forms", `"p\uD800x"`, `'p\u{d800}x'`, true},
+		{"same low unit across escape forms", `"\u{DC00}"`, `'\uDC00'`, true},
+		{"escaped backslash", `"\\uD800"`, `"\uD800"`, false},
+		{"real replacement character", `"\uFFFD"`, `"�"`, true},
+		{"paired units and scalar escape", `"\uD83D\uDE00"`, `"\u{1F600}"`, true},
+		{"mixed pair and literal scalar", `"\u{D83D}\uDE00"`, `"😀"`, true},
+		{"lone unit with NUL and escaped slash", `"\uD800\0x\/"`, `'\u{D800}\x00x/'`, true},
+		{"lone unit with escaped slash", `"\/\uDC00"`, `'/\u{DC00}'`, true},
+		{"hex and Unicode NUL with lone unit", `"\x00\uD800"`, `'\u0000\u{D800}'`, true},
+		{"literal backslash before zero", `"\uD800\\0x"`, `'\u{D800}\0x'`, false},
+		{"literal backslash before slash", `"\uD800\\/"`, `'\u{D800}\/'`, false},
+		{"zero followed by a digit", `"\uD800\01"`, `'\u{D800}\x001'`, false},
+		{"zero followed by a non-octal digit", `"\uD800\09"`, `'\u{D800}\x009'`, false},
+		{"trailing NUL", `"\uD800\0"`, `'\u{D800}\x00'`, true},
+		{"scalar escape and literal scalar with NUL", `"\u{1F600}\0x"`, `'😀\x00x'`, true},
+		{"scalar escape and paired units with NUL", `"\u{1F600}\0x"`, `'\uD83D\uDE00\u0000x'`, true},
+		{"literal scalar and paired units with NUL", `"😀\0x"`, `'\uD83D\uDE00\x00x'`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			left := "{ " + c.first + "(x: string): 1; }"
+			right := "{ " + c.second + "(x: number): 2; }"
+			forward := left + " & " + right
+			reverse := right + " & " + left
+			wantForward, wantReverse := forward, reverse
+			if !c.shared {
+				wantForward = min(forward, reverse)
+				wantReverse = wantForward
+			}
+			for _, order := range [][2]string{{forward, wantForward}, {reverse, wantReverse}} {
+				if got, ok := Parse(order[0]); !ok || got != order[1] {
+					t.Errorf("Parse(%s) = %q, %v; want %q, true", order[0], got, ok, order[1])
+				}
+			}
+		})
+	}
+}
