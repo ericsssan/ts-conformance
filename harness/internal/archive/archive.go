@@ -33,6 +33,9 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Kinds of archive.
@@ -126,22 +129,25 @@ func Create(p, kind string, pin Pin, parserVersion string) (*Writer, error) {
 	return w, nil
 }
 
-// foldKey is the name with case folded, so names that differ only in case
-// (tests/A and tests/a), which collide on case-insensitive file systems,
-// are refused.
-func foldKey(name string) string { return strings.ToLower(strings.ToUpper(name)) }
+// foldKey normalizes before case folding so canonically equivalent names
+// start with the same spelling, then normalizes the folded result back to NFC.
+func foldKey(name string) string {
+	name = norm.NFC.String(name)
+	return norm.NFC.String(strings.ToLower(strings.ToUpper(name)))
+}
 
 func (w *Writer) Put(name string, data []byte) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
-	if name == ManifestName || w.names[foldKey(name)] != "" {
-		return fmt.Errorf("archive: duplicate file %s (or one differing only in case)", name)
+	key := foldKey(name)
+	if name == ManifestName || w.names[key] != "" {
+		return fmt.Errorf("archive: duplicate file %s after case folding and NFC normalization", name)
 	}
 	if len(data) > MaxFileBytes {
 		return fmt.Errorf("archive: %s is %d bytes, over the %d cap", name, len(data), MaxFileBytes)
 	}
-	w.names[foldKey(name)] = name
+	w.names[key] = name
 	s := sha256.Sum256(data)
 	w.m.Files[name] = hex.EncodeToString(s[:])
 	return w.put(name, data)
@@ -225,7 +231,7 @@ func (w *Writer) Abort() {
 }
 
 func checkName(name string) error {
-	if name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\x00\\") || path.Clean(name) != name || name == "." || name == ".." || strings.HasPrefix(name, "../") {
+	if !utf8.ValidString(name) || name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\x00\\") || path.Clean(name) != name || name == "." || name == ".." || strings.HasPrefix(name, "../") {
 		return fmt.Errorf("archive: bad file name %q", name)
 	}
 	return nil
@@ -339,10 +345,11 @@ func read(tb []byte) (*Archive, error) {
 		if total += hdr.Size; total > MaxTarBytes || len(a.Files) >= MaxFiles {
 			return nil, errors.New("archive over the size or file-count cap")
 		}
-		if prev, dup := folded[foldKey(hdr.Name)]; dup {
-			return nil, fmt.Errorf("duplicate file %s (as %s; names may not differ only in case)", hdr.Name, prev)
+		key := foldKey(hdr.Name)
+		if prev, dup := folded[key]; dup {
+			return nil, fmt.Errorf("duplicate file %s (as %s after case folding and NFC normalization)", hdr.Name, prev)
 		}
-		folded[foldKey(hdr.Name)] = hdr.Name
+		folded[key] = hdr.Name
 		b := make([]byte, hdr.Size)
 		if _, err := io.ReadFull(tr, b); err != nil {
 			return nil, fmt.Errorf("%s: read %v, header says %d bytes", hdr.Name, err, hdr.Size)
