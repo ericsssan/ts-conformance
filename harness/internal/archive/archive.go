@@ -33,6 +33,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -230,7 +231,7 @@ func (w *Writer) Abort() {
 }
 
 func checkName(name string) error {
-	if name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\x00\\") || path.Clean(name) != name || name == "." || name == ".." || strings.HasPrefix(name, "../") {
+	if !utf8.ValidString(name) || name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\x00\\") || path.Clean(name) != name || name == "." || name == ".." || strings.HasPrefix(name, "../") {
 		return fmt.Errorf("archive: bad file name %q", name)
 	}
 	return nil

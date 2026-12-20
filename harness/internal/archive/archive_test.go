@@ -15,6 +15,15 @@ import (
 
 var pin = Pin{Tag: "v7.0.2", Commit: strings.Repeat("a", 40), TestsCommit: strings.Repeat("b", 40), Layout: "submodule", Suites: []string{"compiler"}}
 
+func TestCheckNameUTF8(t *testing.T) {
+	if err := checkName("tests/file\xff.ts"); err == nil {
+		t.Error("checkName accepted invalid UTF-8")
+	}
+	if err := checkName("tests/file\ufffd.ts"); err != nil {
+		t.Errorf("checkName rejected a valid replacement character: %v", err)
+	}
+}
+
 func TestFoldKey(t *testing.T) {
 	for _, tc := range []struct {
 		name, first, second string
