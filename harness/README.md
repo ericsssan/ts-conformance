@@ -6,6 +6,8 @@ The ts-conformance harness (DESIGN.md 5.1). Written in Go, with `golang.org/x/te
 
 ## Commands
 
+The [Tier 2 span dumper README](../tools/span-dumper/README.md) covers building the dumper and running the separate `span-roundtrip` command.
+
 ```
 harness fetch
 harness reference --out DIR [--filter GLOB]

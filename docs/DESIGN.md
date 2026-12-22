@@ -35,13 +35,16 @@ Parsing has two known weak points, both measured and reported rather than hidden
 
 Unanchored entries are not sent to any adapter and count as no answer for every checker alike. Ambiguous and unanchored entries stay in the denominator, are counted in the report, and are left out of the unambiguous-only metrics (4.1) so readers can see how large the effect is.
 
-**Tier 2, span dump (M1 stretch, required for M2).** A small Go file, kept in this repository and copied into a checkout of the pinned commit before building, runs the same walker (`DoTypeAndSymbolBaseline`'s node selection and printing) but writes JSON lines with exact spans:
+**Tier 2, span dump (required for M2).** The [span dumper](../tools/span-dumper/README.md) builds inside a checkout of the pinned compiler. Its `walker.patch` adds byte offsets and node kind to the existing baseline walker. The dump uses full virtual paths and begins each file with a section record:
 
 ```json
-{"test":"compiler/foo(strict=true)","file":"foo.ts","start":120,"end":131,"line":7,"kind":"CallExpression","text":"foo([{a:0}])","type":"string"}
+{"test":"compiler/foo(strict=true)","file":"/.src/foo.ts","section":true}
+{"test":"compiler/foo(strict=true)","file":"/.src/foo.ts","start":120,"end":132,"line":7,"kind":"CallExpression","text":"foo([{a:0}])","type":"string"}
 ```
 
-Before a tier 2 dump is accepted, the harness renders it back into `.types` text and compares it byte for byte with the committed baselines at the same commit. A dump that does not reproduce the baselines exactly is rejected. This proves the dumper is faithful and removes both ambiguities.
+The dump uses one-based lines. Reference records in section 2.3 use zero-based lines. Empty parser recovery entries carry a line without a span.
+
+The verifier renders the dump back into `.types` text and compares it byte for byte with the committed baselines at the same commit. This checks the rendered source, expression and type text, order, and formatting. Baseline bytes cannot establish node kinds or distinguish which occurrence of identical text on the same line a span points to. The verifier also checks span nesting and compares offsets to Tier 1 anchors wherever Tier 1 yields an unambiguous span.
 
 The Go file uses `internal/` packages, so it can break when TypeScript refactors. That is the cost of exact spans; keeping tier 1 working means a broken dumper never blocks a run.
 
@@ -224,7 +227,7 @@ Also reported, but not headline metrics:
 - Counts of ambiguous and unanchored reference entries (tier 1 only).
 - **Matches on `any`, `unknown` and `never` reference types**, as a separate count. A checker that falls back to `any` when it gives up would otherwise collect matches wherever tsgo also prints `any` (common in tests with errors).
 - **Error tests.** Entries from tests that have an error baseline (`in_error_test`) are scored like any other, and every metric is also shown with them left out. In those tests tsgo's types reflect error recovery, and `any` is printed differently (CHECKERS.md).
-- **Unambiguous-only metrics.** Next to every headline number, the same metric with ambiguous entries removed from numerator and denominator. The tier 1 parser resolves ambiguous entries by fixed rules (2.2), and those rules are written by the ez-checker maintainer; showing both numbers lets readers check that the rules favour no checker. When tier 2 lands the two numbers become identical.
+- **Unambiguous-only metrics.** Next to every headline number, the same metric with ambiguous entries removed from numerator and denominator. The tier 1 parser resolves ambiguous entries by fixed rules (2.2), and those rules are written by the ez-checker maintainer; showing both numbers lets readers check that the rules favour no checker. The two numbers become identical once reference records use tier 2 spans.
 - **High-score flag.** Because the answers are public (3.3, 8), a checker could embed them. A row is flagged for review when its exact match on the unambiguous entries exceeds the tsc 6 reference row, or when it rises by more than 10 points in one week without a pin change. A flag is shown on the site next to the row until a reviewer has looked at the checker's change and recorded the outcome; it is a prompt to look, not a finding. Checkers that embed typescript-go itself (tsgolint) are expected to score above tsc 6; they are exempt from the tsc 6 comparison only when listed in a reviewed exemptions file (`exemptions.toml`), each entry tied to the checker's pin or major version. An exemption lapses and is re-reviewed when the checker's ref policy or major version changes, and at least yearly. The weekly-jump rule always applies.
 
 ### 4.2 The normaliser
@@ -336,7 +339,8 @@ Three rows are scored like checkers but shown apart from them:
 
 ```
 corpus.lock
-harness/            # reference parser, tier 2 dumper source, runner, scorer, normaliser
+harness/            # reference parser, runner, scorer, normaliser, span verifier
+tools/span-dumper/  # pinned Tier 2 dumper source and build script
 adapters/<name>/
 site/               # static site generator and templates
 docs/
@@ -420,7 +424,7 @@ Maintainer review is asked for and recorded, not required: a public checker can 
 - **Display, not semantics.** See 4.3. A normalised match is still a string comparison.
 - **Reference drift.** tsgo baselines change between releases, and the Go walker is still missing the TypeScript 6 underline output. Pins are explicit so numbers are comparable within a pin.
 - **tsgo non-determinism.** tsgo checks with several checkers in parallel, and some of its output can depend on checker count and file order (tsrs documents diagnostic differences of this kind). The baselines come from the test runner's fixed configuration, and the normaliser's union sorting absorbs order differences in types. Any remaining instability makes the tsgo self-check fall below 100%, which fails the run (4.4) until the cause is fixed.
-- **Tier 1 ambiguity.** Until the tier 2 dumper lands, some entries are anchored by line and text only. They are counted and reported.
+- **Tier 1 ambiguity.** Some entries are anchored by line and text only. Those entries are counted and reported. This limitation goes away once reference records use tier 2 spans.
 - **The corpus and the answers are public.** The test corpus and tsgo's baselines are published by Microsoft, and ts-conformance's reference archives are public too. The sandbox (3.2) stops an adapter from reading the answers at run time, but nothing stops a checker from being tuned to this corpus, or in the extreme from embedding answers in its build. Checker and adapter source is public, so the extreme case is visible to anyone who looks. Hiding ts-conformance's answers archive from checker jobs cannot prevent this. What limits it is the offline build (3.2), reviewed adapters (3.4), and the high-score flag (4.1). Scores measure agreement on TypeScript's regression suite, not on held-out code, and checkers developed against this corpus will score higher on it than on code they have never seen. A held-out track (types for real-world code computed by tsgo inside the trusted job, with only aggregates published) is possible later; it is not planned in M1 to M4.
 - **Options and libs.** Tests set many compiler options. A checker that ignores options or ships its own lib definitions will lose points for that alone. The site states each adapter's handling.
 - **What is a "type of an expression".** The walker includes declaration names and identifiers that are not expressions, and uses special cases (heritage clauses, type alias names). Checkers that never type declaration names will show lower coverage for a reason unrelated to inference.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a manual Tier 2 span audit for the pinned TypeScript 7.0.2 compiler. It compares rendered baselines byte for byte, checks span nesting, and compares unambiguous Tier 1 anchors (#2).
+
 - Harness: `Sandbox.Start` replaces `cmd.Start` plus `Started`; `Local` and `Container` start the command under their lock, refuse after `Kill(nil)` and record the pid, so `Kill(nil)` never reads `cmd.Process` while `Start` writes it (`startedPid` and its data race are gone); `TestLocalStartKillRace` races `Start` against `Kill(nil)` under `-race`; the container kill test retries `Wait4` on `EINTR` and treats only `ECHILD` as already reaped (#23).
 - Harness: `TestContainerKillBeforeStarted` polls up to 1 s for the killed client instead of one `WNOHANG` check; a test that a pipe-setup error kills the command; `startedPid` comment calls its unsynchronised read a documented data race, harmless on the signal path (#17).
 - Normaliser shared-name check: hex, octal and binary numeric names, JavaScript number printing (`0.000001`, `1e+21`), ES `\u{...}` escapes, computed names compared after whitespace normalisation, and member names carried through a parenthesised union (#19).

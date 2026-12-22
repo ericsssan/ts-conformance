@@ -1,0 +1,106 @@
+package tsbaseline
+
+import (
+	"encoding/json"
+	"flag"
+	"io"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/microsoft/typescript-go/internal/testutil/harnessutil"
+)
+
+var spanOutput = flag.String("span-output", "", "path to write span JSONL")
+var spanReference = regexp.MustCompile(`reference\spath`)
+
+// TestDumpSpans is the entry point of the standalone go test -c binary.
+// CompileFiles requires a real testing.T for option parsing and compilation.
+func TestDumpSpans(t *testing.T) {
+	if *spanOutput == "" {
+		t.Skip("specify -span-output to dump one case from stdin")
+	}
+	var req struct {
+		Test             string
+		CurrentDirectory string
+		Options          map[string]string
+		Symlinks         map[string]string
+		Files            []struct{ Name, Text string }
+	}
+	dec := json.NewDecoder(os.Stdin)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		t.Fatal(err)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		t.Fatal("expected exactly one request")
+	}
+	if req.Test == "" || len(req.Files) == 0 || req.CurrentDirectory == "" {
+		t.Fatal("test, current directory and files are required")
+	}
+	files := make([]*harnessutil.TestFile, 0, len(req.Files))
+	for _, f := range req.Files {
+		files = append(files, &harnessutil.TestFile{UnitName: f.Name, Content: f.Text})
+	}
+	roots := files
+	var others []*harnessutil.TestFile
+	last := files[len(files)-1]
+	if req.Options["noimplicitreferences"] != "" ||
+		strings.Contains(last.Content, "require(") || spanReference.MatchString(last.Content) {
+		roots, others = files[len(files)-1:], files[:len(files)-1]
+	}
+	result := harnessutil.CompileFiles(t, roots, others, req.Options, nil, req.CurrentDirectory, req.Symlinks)
+	if result.HarnessOptions.NoTypesAndSymbols {
+		t.Skip("noTypesAndSymbols")
+	}
+	out, err := os.Create(*spanOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := out.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	enc := json.NewEncoder(out)
+	walker := newTypeWriterWalker(result.Program, len(result.Diagnostics) > 0)
+	for _, f := range append(roots[:len(roots):len(roots)], others...) {
+		source := result.Program.GetSourceFile(f.UnitName)
+		if source == nil {
+			continue
+		}
+		if source.Text() != f.Content {
+			t.Fatalf("compiled text differs from supplied text for %s", f.UnitName)
+		}
+		// Emit a section even when the source file has no typed nodes.
+		if err := enc.Encode(struct {
+			Test    string `json:"test"`
+			File    string `json:"file"`
+			Section bool   `json:"section"`
+		}{req.Test, f.UnitName, true}); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range walker.getTypes(f.UnitName) {
+			var start, end *int
+			if entry.sourceText != "" {
+				start, end = &entry.start, &entry.end
+			}
+			if err := enc.Encode(struct {
+				Test  string `json:"test"`
+				File  string `json:"file"`
+				Start *int   `json:"start,omitempty"`
+				End   *int   `json:"end,omitempty"`
+				Line  int    `json:"line"`
+				Kind  string `json:"kind"`
+				Text  string `json:"text"`
+				Type  string `json:"type"`
+			}{
+				req.Test, f.UnitName, start, end, entry.line + 1,
+				strings.TrimPrefix(entry.kind.String(), "Kind"), entry.sourceText, entry.typ,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
