@@ -14,7 +14,7 @@ toolchain. Use a fresh scratch directory for the build.
 
 ```sh
 scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+trap 'chmod -R u+w "$scratch"; rm -rf "$scratch"' EXIT
 sh tools/span-dumper/build.sh fetch "$scratch"
 sh tools/span-dumper/build.sh build "$scratch"
 GOMAXPROCS=4 go run -p 4 ./harness/cmd/harness fetch
