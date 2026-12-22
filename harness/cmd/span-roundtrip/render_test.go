@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,7 +20,7 @@ func TestRender(t *testing.T) {
 {"test":"case","file":"/.src/a.ts","start":18,"end":20,"line":2,"kind":"NumericLiteral","text":"42","type":"42"}
 {"test":"case","file":"/.src/empty.ts","section":true}
 `
-	got, err := render("tests/cases/a.ts", "case", units, strings.NewReader(dump))
+	got, err := render("tests/cases/a.ts", "case", units, strings.NewReader(dump), func(fact) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +47,83 @@ func TestRenderRejectsInvalidSpan(t *testing.T) {
 	dump := `{"test":"case","file":"/a.ts","section":true}
 {"test":"case","file":"/a.ts","start":1,"end":2,"line":1,"kind":"Identifier","text":"é","type":"number"}
 `
-	if _, err := render("tests/cases/a.ts", "case", units, strings.NewReader(dump)); err == nil {
+	if _, err := render("tests/cases/a.ts", "case", units, strings.NewReader(dump), func(fact) {}); err == nil {
 		t.Fatal("accepted a start inside a UTF-8 sequence")
+	}
+}
+
+func TestRenderRejectsSpoofedOffsets(t *testing.T) {
+	const section = `{"test":"case","file":"/a.ts","section":true}` + "\n"
+	for name, entry := range map[string]string{
+		"printed text":  `{"start":1,"end":2,"text":"b","printedText":"a"}`,
+		"empty span":    `{"start":0,"end":0,"text":""}`,
+		"end of file":   `{"start":3,"end":3,"text":""}`,
+		"shifted start": `{"start":1,"end":2,"text":"a"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			entry = strings.TrimSuffix(entry, "}") + `,"test":"case","file":"/a.ts","kind":"Identifier","line":1,"type":"any"}`
+			units := []testcase.Unit{{Path: "/a.ts", Content: "ab;"}}
+			if _, err := render("tests/cases/a.ts", "case", units, strings.NewReader(section+entry), func(fact) {}); err == nil {
+				t.Fatal("accepted spoofed span")
+			}
+		})
+	}
+}
+
+func TestTier1AuditRejectsSwappedIdenticalSpans(t *testing.T) {
+	const dump = `{"test":"case","file":"/a.ts","section":true}
+{"test":"case","file":"/a.ts","start":3,"end":4,"line":1,"kind":"Identifier","text":"a","type":"any"}
+{"test":"case","file":"/a.ts","start":0,"end":1,"line":1,"kind":"Identifier","text":"a","type":"any"}
+`
+	units := []testcase.Unit{{Path: "/a.ts", Content: "a; a;"}}
+	var facts []fact
+	got, err := render("tests/cases/a.ts", "case", units, strings.NewReader(dump), func(f fact) { facts = append(facts, f) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counts spanCounts
+	if err := counts.auditSpans("case", []byte(got), units, facts); err == nil || counts.compared != 2 {
+		t.Fatalf("swapped spans: %v, counts %+v", err, counts)
+	}
+}
+
+func TestCheckNestingRejectsCrossingSpans(t *testing.T) {
+	a, b, c, d := 0, 1, 2, 3
+	if err := checkNesting([]fact{{Start: &a, End: &c}, {Start: &b, End: &d}}); err == nil {
+		t.Fatal("accepted crossing spans")
+	}
+}
+
+func TestSeedSkip(t *testing.T) {
+	const expected = "compiler/declarationEmitReexportedSymlinkReference"
+	if err := checkSeedSkip(expected, linkSkip); err != nil {
+		t.Fatal(err)
+	}
+	if checkSeedSkip(expected, "") == nil || checkSeedSkip("compiler/another", linkSkip) == nil {
+		t.Fatal("accepted a change to the seed skips")
+	}
+}
+
+func TestVariantOptionMismatch(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "tests", "cases"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tests", "cases", "a.ts"), []byte("// @target: es2015\nlet a = 1;"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseline := filepath.Join(dir, "a.types")
+	if err := os.WriteFile(baseline, []byte("//// [tests/cases/a.ts] ////\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var spans spanCounts
+	reason, err := compare("", dir, "compiler/a(target=es2020)", baseline, root, &spans)
+	if reason != "" || err == nil || !strings.Contains(err.Error(), "variant option differs") {
+		t.Fatalf("reason %q, error %v", reason, err)
 	}
 }

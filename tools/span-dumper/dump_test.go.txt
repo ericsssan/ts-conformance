@@ -82,24 +82,22 @@ func TestDumpSpans(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, entry := range walker.getTypes(f.UnitName) {
-			raw := f.Content[entry.start:entry.end]
-			var printedText *string
-			if raw != entry.sourceText {
-				printedText = &entry.sourceText
+			var start, end *int
+			if entry.sourceText != "" {
+				start, end = &entry.start, &entry.end
 			}
 			if err := enc.Encode(struct {
-				Test        string  `json:"test"`
-				File        string  `json:"file"`
-				Start       int     `json:"start"`
-				End         int     `json:"end"`
-				Line        int     `json:"line"`
-				Kind        string  `json:"kind"`
-				Text        string  `json:"text"`
-				PrintedText *string `json:"printedText,omitempty"`
-				Type        string  `json:"type"`
+				Test  string `json:"test"`
+				File  string `json:"file"`
+				Start *int   `json:"start,omitempty"`
+				End   *int   `json:"end,omitempty"`
+				Line  int    `json:"line"`
+				Kind  string `json:"kind"`
+				Text  string `json:"text"`
+				Type  string `json:"type"`
 			}{
-				req.Test, f.UnitName, entry.start, entry.end, entry.line + 1,
-				strings.TrimPrefix(entry.kind.String(), "Kind"), raw, printedText, entry.typ,
+				req.Test, f.UnitName, start, end, entry.line + 1,
+				strings.TrimPrefix(entry.kind.String(), "Kind"), entry.sourceText, entry.typ,
 			}); err != nil {
 				t.Fatal(err)
 			}

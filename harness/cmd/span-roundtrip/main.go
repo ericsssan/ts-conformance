@@ -98,9 +98,13 @@ func run(dumper, suite string, offset, limit int) int {
 		}
 	}
 	matched, mismatched, skipped := 0, 0, 0
+	var spans spanCounts
 	for _, item := range batch {
 		test := item[0] + "/" + strings.TrimSuffix(item[1], ".types")
-		reason, err := compare(dumper, scratch, test, filepath.Join(c.SuitePaths(item[0]).BaselineDir, item[1]), root)
+		reason, err := compare(dumper, scratch, test, filepath.Join(c.SuitePaths(item[0]).BaselineDir, item[1]), root, &spans)
+		if suite == "seed" && err == nil {
+			err = checkSeedSkip(test, reason)
+		}
 		switch {
 		case err != nil:
 			mismatched++
@@ -114,6 +118,10 @@ func run(dumper, suite string, offset, limit int) int {
 	}
 	fmt.Printf("%s offset=%d checked=%d matched=%d mismatched=%d skipped=%d\n",
 		suite, offset, len(batch), matched, mismatched, skipped)
+	fmt.Printf("spans compared=%d ambiguous=%d unanchored=%d\n", spans.compared, spans.ambiguous, spans.unanchored)
+	if suite == "seed" && skipped != 1 {
+		return fail(fmt.Errorf("seed skipped %d cases, expected exactly one", skipped))
+	}
 	if mismatched > 0 || matched == 0 {
 		return 1
 	}
@@ -125,7 +133,20 @@ func fail(err error) int {
 	return 1
 }
 
-func compare(dumper, scratch, test, baselinePath string, root *os.Root) (string, error) {
+func checkSeedSkip(test, reason string) error {
+	expected := ""
+	if test == "compiler/declarationEmitReexportedSymlinkReference" {
+		expected = linkSkip
+	}
+	if reason != expected {
+		return fmt.Errorf("seed skip reason %q, expected %q", reason, expected)
+	}
+	return nil
+}
+
+const linkSkip = "link directive is not supported"
+
+func compare(dumper, scratch, test, baselinePath string, root *os.Root, spans *spanCounts) (string, error) {
 	want, err := os.ReadFile(baselinePath)
 	if err != nil {
 		return "", err
@@ -147,16 +168,16 @@ func compare(dumper, scratch, test, baselinePath string, root *os.Root) (string,
 	settings := testcase.Settings(source)
 	opts, ok := testcase.VariantOptions(settings, path.Base(test))
 	switch {
+	case !ok:
+		return "", fmt.Errorf("variant option differs from case directives")
 	case !utf8.ValidString(source):
 		return "invalid UTF-8 after case decoding", nil
 	case tc.InvalidPath != "":
 		return "invalid virtual path: " + tc.InvalidPath, nil
-	case !ok:
-		return "variant option differs from case directives", nil
 	case opts["libfiles"] != "":
 		return "requires upstream tests/lib fixtures", nil
 	case settings["link"] != "":
-		return "link directive is not supported", nil
+		return linkSkip, nil
 	}
 	req := request{Test: test, CurrentDirectory: tc.CurrentDirectory, Options: opts, Symlinks: tc.Symlinks}
 	for _, unit := range tc.Units {
@@ -191,11 +212,15 @@ func compare(dumper, scratch, test, baselinePath string, root *os.Root) (string,
 		return "", fmt.Errorf("dumper produced no span output: %w", err)
 	}
 	defer f.Close()
-	got, err := render(header, test, tc.Units, f)
+	var facts []fact
+	got, err := render(header, test, tc.Units, f, func(f fact) { facts = append(facts, f) })
 	if err != nil {
 		return "", err
 	}
-	return "", difference(want, []byte(got))
+	if err := difference(want, []byte(got)); err != nil {
+		return "", err
+	}
+	return "", spans.auditSpans(test, want, tc.Units, facts)
 }
 
 func difference(want, got []byte) error {

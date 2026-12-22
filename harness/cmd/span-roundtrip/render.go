@@ -28,16 +28,15 @@ var (
 )
 
 type fact struct {
-	Test, File  string
-	Section     bool
-	Start, End  int
-	Line        int
-	Kind, Text  string
-	PrintedText *string
-	Type        string
+	Test, File string
+	Section    bool
+	Start, End *int
+	Line       int
+	Kind, Text string
+	Type       string
 }
 
-func render(header, test string, units []testcase.Unit, dump io.Reader) (string, error) {
+func render(header, test string, units []testcase.Unit, dump io.Reader, keep func(fact)) (string, error) {
 	sources := make(map[string]string, len(units))
 	for _, unit := range units {
 		sources[unit.Path] = unit.Content
@@ -76,6 +75,7 @@ func render(header, test string, units []testcase.Unit, dump io.Reader) (string,
 		if f.Test != test || f.File == "" {
 			return "", fmt.Errorf("unexpected span identity %q %q", f.Test, f.File)
 		}
+		keep(f)
 		if f.Section {
 			finish()
 			var ok bool
@@ -91,18 +91,31 @@ func render(header, test string, units []testcase.Unit, dump io.Reader) (string,
 			fmt.Fprintf(&section, "=== %s ===\r\n", file)
 			continue
 		}
-		if f.File != file || f.Kind == "" || f.Start < 0 || f.End < f.Start || f.End > len(source) ||
-			f.Start < len(source) && !utf8.RuneStart(source[f.Start]) ||
-			f.End < len(source) && !utf8.RuneStart(source[f.End]) ||
-			source[f.Start:f.End] != f.Text {
-			return "", fmt.Errorf("invalid span %s:%d..%d", f.File, f.Start, f.End)
+		if f.File != file || f.Kind == "" {
+			return "", fmt.Errorf("invalid entry in %q", f.File)
 		}
 		line := f.Line - 1
-		sourceLine := sort.Search(len(lineBreaks), func(i int) bool {
-			return lineBreaks[i][1] > f.Start
-		})
-		if line != sourceLine || line >= len(lines) || line < last {
+		if line < 0 || line >= len(lines) || line < last {
 			return "", fmt.Errorf("invalid line %d in %s", f.Line, f.File)
+		}
+		// The baseline includes empty parser recovery entries. They carry
+		// only a line and are never exposed as zero-length spans.
+		if f.Start != nil || f.End != nil || f.Text != "" {
+			if f.Start == nil || f.End == nil {
+				return "", fmt.Errorf("missing span in %s:%d", f.File, f.Line)
+			}
+			start, end := *f.Start, *f.End
+			if start < 0 || end <= start || end > len(source) ||
+				!utf8.RuneStart(source[start]) || end < len(source) && !utf8.RuneStart(source[end]) ||
+				source[start:end] != f.Text {
+				return "", fmt.Errorf("invalid span %s:%d..%d", f.File, start, end)
+			}
+			sourceLine := sort.Search(len(lineBreaks), func(i int) bool {
+				return lineBreaks[i][1] > start
+			})
+			if line != sourceLine {
+				return "", fmt.Errorf("invalid span line %d in %s", f.Line, f.File)
+			}
 		}
 		if line != last {
 			if last != -1 && blankBefore(last+1) {
@@ -112,11 +125,7 @@ func render(header, test string, units []testcase.Unit, dump io.Reader) (string,
 			section.WriteString(crlf)
 			last = line
 		}
-		text := f.Text
-		if f.PrintedText != nil {
-			text = *f.PrintedText
-		}
-		fmt.Fprintf(&section, ">%s : %s\r\n", nodeLines.ReplaceAllString(text, ""), f.Type)
+		fmt.Fprintf(&section, ">%s : %s\r\n", nodeLines.ReplaceAllString(f.Text, ""), f.Type)
 	}
 	finish()
 	if result.Len() == 0 {

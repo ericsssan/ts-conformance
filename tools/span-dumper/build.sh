@@ -19,6 +19,9 @@ export GOMAXPROCS=4 GOTOOLCHAIN=local GOWORK=off GOENV=off GOFLAGS=
 export GOPRIVATE= GONOPROXY= GONOSUMDB= GOINSECURE= GOSUMDB=sum.golang.org
 export GOMODCACHE="$scratch/modules" GOCACHE="$scratch/build-cache"
 
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+
 case "$phase" in
     fetch)
         mkdir "$checkout"
