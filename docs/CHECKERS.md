@@ -46,6 +46,8 @@ tsgo has an API server (`tsc/internal/api`) with batched methods such as `getTyp
 
 Go's `internal/` rule means a program outside the `tsc` module cannot import the walker. A dumper has to be compiled inside a checkout of the pinned commit, for example by adding one file under `tsc/internal/testutil/` before building.
 
+The [Tier 2 span dumper](../tools/span-dumper/README.md) builds inside the pinned module and verifies its output against the committed `.types` files byte for byte.
+
 ## Checkers
 
 ### Biome

@@ -1,0 +1,16 @@
+diff --git a/tsc/internal/testutil/tsbaseline/type_symbol_baseline.go b/tsc/internal/testutil/tsbaseline/type_symbol_baseline.go
+index 920a122..188cb9f 100644
+--- a/tsc/internal/testutil/tsbaseline/type_symbol_baseline.go
++++ b/tsc/internal/testutil/tsbaseline/type_symbol_baseline.go
+@@ -284,0 +285,2 @@ type typeWriterResult struct {
++	start, end int
++	kind       ast.Kind
+@@ -407,0 +410,4 @@ func (walker *typeWriterWalker) writeTypeOrSymbol(node *ast.Node, isSymbolWalk b
++		end := node.End()
++		if ast.NodeIsMissing(node) {
++			end = actualPos
++		}
+@@ -408,0 +415,3 @@ func (walker *typeWriterWalker) writeTypeOrSymbol(node *ast.Node, isSymbolWalk b
++			start:      actualPos,
++			end:        end,
++			kind:       node.Kind,
