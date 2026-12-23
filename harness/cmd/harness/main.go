@@ -137,7 +137,7 @@ type Counts struct {
 	Partial bool `json:"partial,omitempty"`
 }
 
-const parserVersion = "2"
+const parserVersion = "3"
 
 func pinOf(l *lock.Lock) archive.Pin {
 	p := archive.Pin{Tag: l.Tag, Commit: l.Commit, TestsCommit: l.Commit, Layout: l.Layout, Suites: l.Suites}
@@ -158,6 +158,8 @@ func openCorpus(c *common) (*corpus.Corpus, error) {
 // build runs the tier 1 reference over every suite of the pin into out.
 func build(c *common, co *corpus.Corpus, out *reference.Outputs) (*Counts, error) {
 	l := c.lock
+	outputs := *out
+	outputs.ReferenceCommit = l.Commit
 	pin := pinOf(l)
 	counts := &Counts{Tag: l.Tag, Commit: l.Commit, Layout: l.Layout, ParserVersion: parserVersion,
 		TestsCommit: pin.TestsCommit, AnchorSourceOf: "test case files split as tsgo's runner does", Partial: c.filter != ""}
@@ -165,7 +167,7 @@ func build(c *common, co *corpus.Corpus, out *reference.Outputs) (*Counts, error
 	for _, s := range l.Suites {
 		p := co.SuitePaths(s)
 		logf("reference " + s)
-		sc, err := reference.BuildSuite(s, p.BaselineDir, p.TestsRoot, out, c.filter)
+		sc, err := reference.BuildSuite(s, p.BaselineDir, p.TestsRoot, &outputs, c.filter)
 		if err != nil {
 			return nil, err
 		}

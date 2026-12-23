@@ -97,11 +97,17 @@ func run(dumper, suite string, offset, limit int) int {
 			batch = append(batch, [2]string{suite, filepath.Base(p)})
 		}
 	}
+	return runBatch(suite, offset, batch, func(test string, item [2]string, spans *spanCounts) (string, error) {
+		return compare(dumper, scratch, test, filepath.Join(c.SuitePaths(item[0]).BaselineDir, item[1]), root, spans)
+	})
+}
+
+func runBatch(suite string, offset int, batch [][2]string, compareCase func(string, [2]string, *spanCounts) (string, error)) int {
 	matched, mismatched, skipped := 0, 0, 0
 	var spans spanCounts
 	for _, item := range batch {
 		test := item[0] + "/" + strings.TrimSuffix(item[1], ".types")
-		reason, err := compare(dumper, scratch, test, filepath.Join(c.SuitePaths(item[0]).BaselineDir, item[1]), root, &spans)
+		reason, err := compareCase(test, item, &spans)
 		if suite == "seed" && err == nil {
 			err = checkSeedSkip(test, reason)
 		}

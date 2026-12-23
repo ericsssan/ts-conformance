@@ -79,6 +79,7 @@ func BuildSuite(suite, baselineDir, testsRoot string, out *Outputs, filter strin
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", base, err)
 		}
+		ApplySpanCorrections(out.ReferenceCommit, recs)
 		if out.Answers != nil {
 			b, err := jsonl(recs)
 			if err != nil {

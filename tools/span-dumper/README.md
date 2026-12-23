@@ -16,6 +16,7 @@ CI runs the harness tests. It does not build the dumper or run the round trip.
 Run those checks manually.
 
 ```sh
+(
 set -e
 scratch=$(mktemp -d)
 trap 'chmod -R u+w "$scratch"; rm -rf "$scratch"' EXIT
@@ -24,13 +25,22 @@ sh tools/span-dumper/build.sh build "$scratch"
 GOMAXPROCS=4 go run -p 4 ./harness/cmd/harness fetch
 GOMAXPROCS=4 go build -p 4 -o "$scratch/span-roundtrip" ./harness/cmd/span-roundtrip
 "$scratch/span-roundtrip" -dumper "$scratch/span-dumper"
+GOMAXPROCS=4 go test -p 4 ./harness/cmd/span-roundtrip
+status=0
 for suite in compiler conformance; do
-    for offset in 0 100 200; do
+    case "$suite" in
+        compiler) count=6147 ;;
+        conformance) count=6008 ;;
+    esac
+    offset=0
+    while [ "$offset" -lt "$count" ]; do
         "$scratch/span-roundtrip" -dumper "$scratch/span-dumper" \
-            -suite "$suite" -offset "$offset" -limit 100 || exit $?
+            -suite "$suite" -offset "$offset" -limit 100 || status=1
+        offset=$((offset + 100))
     done
 done
-GOMAXPROCS=4 go test -p 4 ./harness/cmd/span-roundtrip
+exit "$status"
+)
 ```
 
 The source fetch verifies the Git commit and objects. The compiler dependency
@@ -83,17 +93,19 @@ self-check that uses the dumper to answer query IDs is the next piece of #2.
 ## Known gaps at this pin
 
 The full audit ran both suites in 123 batches. An audit match requires
-both the byte comparison and the span audit to pass.
+both the byte comparison and the span audit to pass. The byte-match column
+adds the cases whose bytes matched but whose span audit failed to the
+audit-match count.
 
 | Suite | Cases | Byte matches | Audit matches | Mismatches | Skipped |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Compiler | 6,147 | 6,022 | 6,017 | 9 | 121 |
-| Conformance | 6,008 | 5,884 | 5,881 | 5 | 122 |
-| Total | 12,155 | 11,906 | 11,898 | 14 | 243 |
+| Compiler | 6,147 | 6,022 | 6,022 | 4 | 121 |
+| Conformance | 6,008 | 5,884 | 5,884 | 2 | 122 |
+| Total | 12,155 | 11,906 | 11,906 | 6 | 243 |
 
-The audit compared 571,744 span entries. Of these, 23 differed from the
-Tier 1 anchors. It counted 14,149 ambiguous and 666 unanchored entries
-separately. The 243 skipped cases required external library fixtures (170),
+The audit compared 571,744 span entries with zero disagreements after
+applying the verified span corrections. It counted 14,149 ambiguous and
+666 unanchored entries separately. The 243 skipped cases required external library fixtures (170),
 embedded project configs (58), or `@link` (14), or had an invalid virtual
 path (1).
 
@@ -103,13 +115,16 @@ and `moduleResolutionWithExtensions` repeat an `@filename` directive.
 `duplicatePackage`, `duplicatePackage_globalMerge`, and
 `duplicatePackage_withErrors` appear to involve package deduplication.
 
-Eight more cases reproduce the baseline bytes and fail the anchor audit.
+The dumper gave the correct spans in the eight cases that originally
+reproduced the baseline bytes and failed the anchor audit.
 `parseJsxElementInUnaryExpressionNoCrash3`,
 `parseUnaryExpressionNoTypeAssertionInJsx1`,
 `parseUnaryExpressionNoTypeAssertionInJsx2`,
 `parseUnaryExpressionNoTypeAssertionInJsx4`,
 `jsxInvalidEsprimaTestSuite`, `jsxParsingError2`, and
-`jsxUnclosedParserRecovery` disagree on span ends at line breaks.
-`superAccess2` disagrees on the occurrence of repeated text.
-#2 needs to resolve these differences and the six source gaps before using
-the full corpus for the protocol self-check.
+`jsxUnclosedParserRecovery` contain recovered JSX expressions ending at
+line breaks, which the baseline writer removes from the expression text.
+In `superAccess2`, two entries describe the same `super` token. The original
+text anchor picked a word in a comment for the second entry.
+#31 uses the verified dumper spans for those records. The six source gaps
+remain for the protocol self-check in #2.

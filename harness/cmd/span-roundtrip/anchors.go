@@ -54,6 +54,7 @@ func (c *spanCounts) auditSpans(test string, baseline []byte, units []testcase.U
 			continue
 		}
 		records, _ := reference.BuildRecords(test, reference.FileInput{Name: section.Name, Source: source, Entries: raw}, false)
+		reference.ApplySpanCorrections(commit, records)
 		if len(records) != len(entries) {
 			problems = append(problems, fmt.Errorf("%s: Tier 1 has %d entries, dumper has %d", section.Name, len(records), len(entries)))
 			continue

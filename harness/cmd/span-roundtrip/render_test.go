@@ -92,6 +92,47 @@ func TestCheckNestingRejectsCrossingSpans(t *testing.T) {
 	if err := checkNesting([]fact{{Start: &a, End: &c}, {Start: &b, End: &d}}); err == nil {
 		t.Fatal("accepted crossing spans")
 	}
+	if err := checkNesting([]fact{{Start: &b, End: &c}, {Start: &a, End: &d}, {Start: &a, End: &b}, {Start: &a, End: &b}, {}}); err != nil {
+		t.Fatalf("rejected nested, adjacent, repeated or absent spans: %v", err)
+	}
+}
+
+func TestAuditMissingSpans(t *testing.T) {
+	const baseline = "//// [tests/cases/a.ts] ////\r\n\r\n=== a.ts ===\r\na;\r\n>a : any\r\n> : any\r\n\r\n"
+	units := []testcase.Unit{{Path: "/.src/a.ts", Content: "a;"}}
+	start, end := 0, 1
+	facts := []fact{
+		{File: "/.src/a.ts", Section: true},
+		{File: "/.src/a.ts", Line: 1, Start: &start, End: &end},
+		{File: "/.src/a.ts", Line: 1},
+	}
+	var counts spanCounts
+	if err := counts.auditSpans("compiler/a", []byte(baseline), units, facts); err != nil ||
+		counts != (spanCounts{compared: 1, unanchored: 1}) {
+		t.Fatalf("empty recovery entry: %v, counts %+v", err, counts)
+	}
+	facts[1].Start, facts[1].End = nil, nil
+	counts = spanCounts{}
+	if err := counts.auditSpans("compiler/a", []byte(baseline), units, facts); err == nil ||
+		!strings.Contains(err.Error(), "dumper has no span") {
+		t.Fatalf("missing expected span: %v", err)
+	}
+}
+
+func TestAuditChecksNesting(t *testing.T) {
+	const baseline = "//// [tests/cases/a.ts] ////\r\n\r\n=== a.ts ===\r\na+b+c;\r\n>a+b : any\r\n>b+c : any\r\n\r\n"
+	units := []testcase.Unit{{Path: "/.src/a.ts", Content: "a+b+c;"}}
+	a, b, c, d := 0, 2, 3, 5
+	facts := []fact{
+		{File: "/.src/a.ts", Section: true},
+		{File: "/.src/a.ts", Line: 1, Start: &a, End: &c},
+		{File: "/.src/a.ts", Line: 1, Start: &b, End: &d},
+	}
+	var counts spanCounts
+	if err := counts.auditSpans("compiler/a", []byte(baseline), units, facts); err == nil ||
+		!strings.Contains(err.Error(), "crossing spans") || counts != (spanCounts{compared: 2}) {
+		t.Fatalf("crossing spans: %v, counts %+v", err, counts)
+	}
 }
 
 func TestSeedSkip(t *testing.T) {

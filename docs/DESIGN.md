@@ -35,6 +35,8 @@ Parsing has two known weak points, both measured and reported rather than hidden
 
 Unanchored entries are not sent to any adapter and count as no answer for every checker alike. Ambiguous and unanchored entries stay in the denominator, are counted in the report, and are left out of the unambiguous-only metrics (4.1) so readers can see how large the effect is.
 
+At the 7.0.2 pin, reference records use verified dumper offsets for 23 entries where text matching lost trailing JSX line breaks or picked a repeated word from a comment.
+
 **Tier 2, span dump (required for M2).** The [span dumper](../tools/span-dumper/README.md) builds inside a checkout of the pinned compiler. Its `walker.patch` adds byte offsets and node kind to the existing baseline walker. The dump uses full virtual paths and begins each file with a section record:
 
 ```json
@@ -44,7 +46,7 @@ Unanchored entries are not sent to any adapter and count as no answer for every 
 
 The dump uses one-based lines. Reference records in section 2.3 use zero-based lines. Empty parser recovery entries carry a line without a span.
 
-The verifier renders the dump back into `.types` text and compares it byte for byte with the committed baselines at the same commit. This checks the rendered source, expression and type text, order, and formatting. Baseline bytes cannot establish node kinds or distinguish which occurrence of identical text on the same line a span points to. The verifier also checks span nesting and compares offsets to Tier 1 anchors wherever Tier 1 yields an unambiguous span.
+The verifier renders the dump back into `.types` text and compares it byte for byte with the committed baselines at the same commit. This checks the rendered source, expression and type text, order, and formatting. Baseline bytes cannot establish node kinds or distinguish which occurrence of identical text on the same line a span points to. The delimiter ` : ` can also occur within an expression or type, so different splits can render to the same bytes. The verifier checks span nesting and compares offsets wherever the reference yields an unambiguous span. A dump that fails rendering, byte comparison, or the span audit is rejected for that case and counted as a mismatch.
 
 The Go file uses `internal/` packages, so it can break when TypeScript refactors. That is the cost of exact spans; keeping tier 1 working means a broken dumper never blocks a run.
 

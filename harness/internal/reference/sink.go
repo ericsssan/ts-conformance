@@ -26,6 +26,8 @@ func (d DirSink) Put(name string, data []byte) error {
 
 // Outputs says where BuildSuite writes. A nil sink skips that part.
 type Outputs struct {
+	// ReferenceCommit enables span corrections verified against this pin.
+	ReferenceCommit string
 	// Answers gets types/<suite>/<variant>.jsonl (records with types).
 	Answers Sink
 	// Inputs gets tests/<suite>/<variant>.json (what an adapter is sent)
