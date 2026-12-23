@@ -463,8 +463,9 @@ func formatRun(s *RunSummary, self *SelfCheck) string {
 // baselinesAnswerer answers from `.types` files a checker wrote for the whole
 // corpus (tsrs-test). Each file is parsed with the reference parser against
 // the same test case, and an entry answers the reference entry with the same
-// file, line, text and span.
+// file, line, text and text anchor.
 type baselinesAnswerer struct {
+	commit  string
 	dir     string
 	roots   map[string]string
 	sandbox string
@@ -478,7 +479,7 @@ func (b *baselinesAnswerer) close() {
 }
 
 func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *corpus.Corpus, roots map[string]string) (*baselinesAnswerer, error) {
-	b := &baselinesAnswerer{dir: dir, roots: roots, sandbox: "given"}
+	b := &baselinesAnswerer{commit: co.Lock.Commit, dir: dir, roots: roots, sandbox: "given"}
 	if dir == "" {
 		if sandbox != "local" {
 			return nil, errors.New("run: running a baselines adapter is local only for now; pass --sandbox local, or --baselines with its output")
@@ -617,6 +618,9 @@ func (b *baselinesAnswerer) answer(suite string, in *reference.TestInput, qs []r
 			return nil, fmt.Errorf("query id %q has no section", q.ID)
 		}
 		k := keyOf(q.ID[i+1:j], q.Line, q.Text, q.Start, q.End)
+		if q.End != nil {
+			k.start, k.end = reference.TextAnchor(b.commit, q.ID, q.Text, k.start, k.end)
+		}
 		if ts := got[k]; len(ts) > 0 {
 			t := ts[0]
 			got[k] = ts[1:]

@@ -18,5 +18,5 @@ selfcheck_max_misaligned = 3
 # the trusted values: `harness verify` decompresses an archive under a size
 # cap and compares the tar's hash with them before it parses any header.
 # `harness archive --check` rebuilds both and compares; CI runs it.
-inputs_sha256     = "99d7cf37659423ae211ee294ddf172ee9c6d77418449d2178e4c9fb4d6aa5883"
-answers_sha256    = "52b1d83e5ac65f3b7ab01384be926cd66915307443284acbf11f23e3e5bff76d"
+inputs_sha256     = "29b091b2d9efb329026f2948edc14d984efd6e7ca5c1df1b62e3a3b59f3271cd"
+answers_sha256    = "9794c4014e0ad876482b20b020370e661dc329c9032951dd84d01907b94f9926"

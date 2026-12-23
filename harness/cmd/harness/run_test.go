@@ -127,3 +127,93 @@ func TestImagePin(t *testing.T) {
 		t.Error("exit codes")
 	}
 }
+
+// TestTextAnchor: a corrected span maps back to its text anchor.
+const correctionPin = "1e4744d68260a7cb91b62b12edc3f6a2187faaf1"
+
+func TestTextAnchor(t *testing.T) {
+	id := "conformance/jsxInvalidEsprimaTestSuite#28.tsx#0"
+	if s, e := reference.TextAnchor(correctionPin, id, "<a b=}>;", 0, 9); s != 0 || e != 8 {
+		t.Fatalf("anchor %d..%d", s, e)
+	}
+	if s, e := reference.TextAnchor(correctionPin, id, "<a b=}>;", 0, 7); s != 0 || e != 7 {
+		t.Fatalf("other span changed: %d..%d", s, e)
+	}
+}
+
+// TestBaselinesCorrectedSpan: a checker's entry still answers a reference
+// entry whose span was corrected.
+func TestBaselinesCorrectedSpan(t *testing.T) {
+	const name = "jsxInvalidEsprimaTestSuite"
+	root, base := t.TempDir(), t.TempDir()
+	write := func(p, s string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "tests/cases/conformance", name+".tsx"), "// @filename: 28.tsx\n<a b=}>;\n")
+	write(filepath.Join(base, "conformance", name+".types"),
+		"//// [tests/cases/conformance/"+name+".tsx] ////\n\n=== 28.tsx ===\n<a b=}>;\n><a b=}>; : any\n")
+	ba := &baselinesAnswerer{commit: correctionPin, dir: base, roots: map[string]string{"conformance": root}}
+	sum := &RunSummary{Statuses: map[string]int{}}
+	sink := &runSink{self: newSelfScorer(nil), ans: ba, ad: &adapter.Adapter{Name: "fake"}, sum: sum,
+		sc: score.New(normalise.Normalise, normalise.Version)}
+	out := &reference.Outputs{Answers: sink, Inputs: sink, ReferenceCommit: correctionPin}
+	if _, err := reference.BuildSuite("conformance", filepath.Join(base, "conformance"), root, out, ""); err != nil {
+		t.Fatal(err)
+	}
+	sink.flush(score.StatusCrash, "")
+	if a := sink.sc.S.All; a.N != 1 || a.Exact != 1 {
+		t.Fatalf("N %d exact %d, statuses %v", a.N, a.Exact, sum.Statuses)
+	}
+}
+
+func TestBaselinesRepeatedSuper(t *testing.T) {
+	const variant = "superAccess2"
+	const test = "compiler/" + variant
+	const file = variant + ".ts"
+	root := t.TempDir()
+	source := "x" + strings.Repeat(" ", 95) + "super;" + strings.Repeat(" ", 40) + "// super"
+	casePath := filepath.Join("tests", "cases", "compiler", file)
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(casePath)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, casePath), []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	if err := os.Mkdir(filepath.Join(base, "compiler"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ba := &baselinesAnswerer{commit: correctionPin, dir: base, roots: map[string]string{"compiler": root}}
+	queryStart, queryEnd := 96, 101
+	firstID, secondID := test+"#"+file+"#10", test+"#"+file+"#11"
+	qs := []reference.Query{
+		{ID: firstID, Text: "super", Start: &queryStart, End: &queryEnd},
+		{ID: secondID, Text: "super", Start: &queryStart, End: &queryEnd},
+	}
+	for _, tc := range []struct{ name, earlier string }{
+		{"complete", ">x : any\n"},
+		{"missing earlier entry", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseline := "//// [" + filepath.ToSlash(casePath) + "] ////\n\n=== " + file + " ===\n" + source + "\n" +
+				tc.earlier + strings.Repeat("> : any\n", 9) + ">super : any\n>super : typeof P\n"
+			if err := os.WriteFile(filepath.Join(base, "compiler", variant+".types"), []byte(baseline), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := ba.answer("compiler", &reference.TestInput{Test: test}, qs)
+			if err != nil || out.Status != score.StatusOK {
+				t.Fatalf("answer: %+v, %v", out, err)
+			}
+			for id, want := range map[string]string{firstID: "any", secondID: "typeof P"} {
+				if got := out.Answers[id].Type; got == nil || *got != want {
+					t.Errorf("answer for %s: %+v, want %s", id, out.Answers[id], want)
+				}
+			}
+		})
+	}
+}

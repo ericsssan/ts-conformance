@@ -21,6 +21,7 @@ export GOMODCACHE="$scratch/modules" GOCACHE="$scratch/build-cache"
 
 unset $(git rev-parse --local-env-vars)
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+export GIT_TEMPLATE_DIR=
 
 case "$phase" in
     fetch)
@@ -54,8 +55,12 @@ case "$phase" in
         walker=tsc/internal/testutil/tsbaseline/type_symbol_baseline.go
         entry=tsc/internal/testutil/tsbaseline/tsconformance_dump_test.go
         [ ! -e "$entry" ]
-        git apply --unidiff-zero "$tools/walker.patch"
+        # dash needs explicit signal handlers to run the EXIT cleanup.
         trap 'cd "$checkout"; rm -f "$entry"; git restore -- "$walker"' EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        git apply --unidiff-zero "$tools/walker.patch"
         cp "$tools/dump_test.go.txt" "$entry"
         cd tsc
         go mod verify
