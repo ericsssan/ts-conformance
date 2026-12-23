@@ -135,6 +135,25 @@ func TestAuditChecksNesting(t *testing.T) {
 	}
 }
 
+func TestAuditUsesCorrectedSpans(t *testing.T) {
+	const test = "conformance/jsxInvalidEsprimaTestSuite"
+	const dump = `{"test":"conformance/jsxInvalidEsprimaTestSuite","file":"/.src/28.tsx","section":true}
+{"test":"conformance/jsxInvalidEsprimaTestSuite","file":"/.src/28.tsx","start":0,"end":9,"line":1,"kind":"JsxElement","text":"<a b=}>;\n","type":"any"}
+`
+	units := []testcase.Unit{{Path: "/.src/28.tsx", Content: "<a b=}>;\n"}}
+	var facts []fact
+	baseline, err := render("tests/cases/conformance/jsxInvalidEsprimaTestSuite.ts", test, units, strings.NewReader(dump), func(f fact) {
+		facts = append(facts, f)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counts spanCounts
+	if err := counts.auditSpans(test, []byte(baseline), units, facts); err != nil || counts != (spanCounts{compared: 1}) {
+		t.Fatalf("audit: %v, counts %+v", err, counts)
+	}
+}
+
 func TestSeedSkip(t *testing.T) {
 	const expected = "compiler/declarationEmitReexportedSymlinkReference"
 	if err := checkSeedSkip(expected, linkSkip); err != nil {

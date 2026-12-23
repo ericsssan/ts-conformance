@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reference parser version 3 uses verified dumper offsets for 23 reference spans. Both reference archive hashes change (#31).
 - Add a manual Tier 2 span audit for the pinned TypeScript 7.0.2 compiler. It compares rendered baselines byte for byte, checks span nesting, and compares unambiguous Tier 1 anchors (#2).
 
 - Harness: `Sandbox.Start` replaces `cmd.Start` plus `Started`; `Local` and `Container` start the command under their lock, refuse after `Kill(nil)` and record the pid, so `Kill(nil)` never reads `cmd.Process` while `Start` writes it (`startedPid` and its data race are gone); `TestLocalStartKillRace` races `Start` against `Kill(nil)` under `-race`; the container kill test retries `Wait4` on `EINTR` and treats only `ECHILD` as already reaped (#23).

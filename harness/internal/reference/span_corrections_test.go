@@ -3,7 +3,19 @@ package reference
 import (
 	"strings"
 	"testing"
+
+	"github.com/ericsssan/ts-conformance/harness/internal/lock"
 )
+
+func TestSpanCorrectionsPin(t *testing.T) {
+	l, err := lock.Load("../../../corpus.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Commit != spanCorrectionCommit {
+		t.Fatalf("span corrections verified at %s, corpus pins %s; recheck the corrections before moving the pin", spanCorrectionCommit, l.Commit)
+	}
+}
 
 func TestSpanCorrections(t *testing.T) {
 	for _, tc := range []struct {

@@ -35,7 +35,8 @@ var spanCorrections = map[string]struct {
 }
 
 // ApplySpanCorrections uses verified dumper offsets for specific reference
-// records at the pinned commit. Adapter baselines use the text anchors.
+// records at the pinned commit. Baselines adapters match by file, line,
+// text and original text anchor, which TextAnchor recovers from the query.
 func ApplySpanCorrections(commit string, records []Record) {
 	if commit != spanCorrectionCommit {
 		return
@@ -50,4 +51,15 @@ func ApplySpanCorrections(commit string, records []Record) {
 		}
 		r.Start, r.End = &fix.corrected.Start, &fix.corrected.End
 	}
+}
+
+// TextAnchor gives the original text anchor for a corrected reference query.
+func TextAnchor(commit, id, text string, start, end int) (int, int) {
+	if commit != spanCorrectionCommit {
+		return start, end
+	}
+	if fix, ok := spanCorrections[id]; ok && text == fix.text && start == fix.corrected.Start && end == fix.corrected.End {
+		return fix.old.Start, fix.old.End
+	}
+	return start, end
 }

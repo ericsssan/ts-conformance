@@ -50,6 +50,7 @@ Before any git call on a reused checkout the harness reads `.git/config` and `co
 - Test cases are decoded as tsgo's VFS does (UTF-16 by BOM, UTF-8 BOM dropped) and split into files as tsgo's runner does (`// @name: value` directives removed, `@filename` starts a file, lines joined with `\n`, leading blank lines dropped). Relative file names are rooted at `/.src`, which is what the runner uses at the pin.
 - Each `=== file ===` section is aligned line by line with the file's ECMAScript lines (the writer may insert one blank line before a chunk of source), which gives each entry its zero-based line.
 - Split and anchoring follow DESIGN.md 2.2: every ` : ` is tried, a split fits when its left side matches the source at a token boundary on the entry's line (line breaks removed), the longest fitting split wins and more than one fit is `ambiguous_split`; entries with the same line and text take candidates in order, with `ambiguous_anchor` and `unanchored` when the counts differ.
+- At the TypeScript 7.0.2 pin, 23 reference entries use verified dumper spans. For these queries, baselines adapters match using the original text anchors.
 - Entries with empty text are zero-width nodes from error recovery and are always `unanchored` (`empty_text` in the counts).
 
 ## Runner

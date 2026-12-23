@@ -35,7 +35,7 @@ Parsing has two known weak points, both measured and reported rather than hidden
 
 Unanchored entries are not sent to any adapter and count as no answer for every checker alike. Ambiguous and unanchored entries stay in the denominator, are counted in the report, and are left out of the unambiguous-only metrics (4.1) so readers can see how large the effect is.
 
-At the 7.0.2 pin, reference records use verified dumper offsets for 23 entries where text matching lost trailing JSX line breaks or picked a repeated word from a comment.
+At the 7.0.2 pin, reference records use verified dumper offsets for 23 entries where text matching lost trailing JSX line breaks or picked a repeated word from a comment. The offset comparison provides no independent check for those entries because their reference offsets come from the dumper.
 
 **Tier 2, span dump (required for M2).** The [span dumper](../tools/span-dumper/README.md) builds inside a checkout of the pinned compiler. Its `walker.patch` adds byte offsets and node kind to the existing baseline walker. The dump uses full virtual paths and begins each file with a section record:
 

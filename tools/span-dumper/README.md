@@ -20,13 +20,16 @@ Run those checks manually.
 set -e
 scratch=$(mktemp -d)
 trap 'chmod -R u+w "$scratch"; rm -rf "$scratch"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 sh tools/span-dumper/build.sh fetch "$scratch"
 sh tools/span-dumper/build.sh build "$scratch"
 GOMAXPROCS=4 go run -p 4 ./harness/cmd/harness fetch
 GOMAXPROCS=4 go build -p 4 -o "$scratch/span-roundtrip" ./harness/cmd/span-roundtrip
 "$scratch/span-roundtrip" -dumper "$scratch/span-dumper"
 GOMAXPROCS=4 go test -p 4 ./harness/cmd/span-roundtrip
-status=0
+failed=0
 for suite in compiler conformance; do
     case "$suite" in
         compiler) count=6147 ;;
@@ -35,11 +38,11 @@ for suite in compiler conformance; do
     offset=0
     while [ "$offset" -lt "$count" ]; do
         "$scratch/span-roundtrip" -dumper "$scratch/span-dumper" \
-            -suite "$suite" -offset "$offset" -limit 100 || status=1
+            -suite "$suite" -offset "$offset" -limit 100 || failed=1
         offset=$((offset + 100))
     done
 done
-exit "$status"
+exit "$failed"
 )
 ```
 
@@ -62,6 +65,9 @@ fixtures, `@link`, and unusable case inputs. A variant option inconsistent
 with its case directives counts as a mismatch. The seed requires its one
 expected `@link` skip.
 
+At this pin, a correct full run exits 1 and reports exactly the six
+`MISMATCH` cases listed under [Known gaps at this pin](#known-gaps-at-this-pin).
+
 ## Dump format
 
 Pass one case as JSON on stdin to the test binary with
@@ -82,8 +88,10 @@ source slice before replaying the baseline writer's CRLF, spacing, expression
 flattening, and virtual path formatting.
 
 The audit checks that spans are nested or disjoint and compares offsets
-against Tier 1 anchors for byte-matching cases. It reports compared entries,
-ambiguous entries, and unanchored entries separately. The byte comparison
+against reference anchors for byte-matching cases. For the 23 corrected
+entries, the reference offsets come from the dumper, so the offset comparison
+for those entries provides no independent check. The audit reports compared,
+ambiguous, and unanchored entries separately. The byte comparison
 alone cannot establish node kind or distinguish identical expressions on
 the same line.
 
@@ -126,5 +134,5 @@ reproduced the baseline bytes and failed the anchor audit.
 line breaks, which the baseline writer removes from the expression text.
 In `superAccess2`, two entries describe the same `super` token. The original
 text anchor picked a word in a comment for the second entry.
-#31 uses the verified dumper spans for those records. The six source gaps
-remain for the protocol self-check in #2.
+The reference build uses the verified dumper spans for those records (#31).
+The six source gaps remain for the protocol self-check in #2.
