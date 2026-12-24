@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericsssan/ts-conformance/harness/internal/corpus"
 	"github.com/ericsssan/ts-conformance/harness/internal/lock"
 	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 )
@@ -98,5 +99,22 @@ func golden(t *testing.T, path, got string) {
 	}
 	if got != string(want) {
 		t.Errorf("%s differs (run with -update)\n got:\n%s", path, got)
+	}
+}
+
+// With no suites nothing is applied, so every listed span is unapplied.
+func TestBuildRejectsUnappliedSpanCorrections(t *testing.T) {
+	l, err := lock.Load("../../../corpus.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Suites = nil
+	c := &common{lock: l}
+	if _, err := build(c, &corpus.Corpus{}, &reference.Outputs{}); err == nil || !strings.Contains(err.Error(), "match no record") {
+		t.Fatalf("full build: %v", err)
+	}
+	c.filter = "a.types"
+	if _, err := build(c, &corpus.Corpus{}, &reference.Outputs{}); err != nil {
+		t.Fatalf("filtered build: %v", err)
 	}
 }

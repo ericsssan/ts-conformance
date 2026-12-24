@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"io"
+	"slices"
 )
 
 const spanCorrectionCommit = "1e4744d68260a7cb91b62b12edc3f6a2187faaf1"
@@ -74,9 +75,10 @@ func init() {
 // records at the pinned commit. Flags are kept: an ambiguous entry stays
 // out of the unambiguous-only metrics. Baselines adapters match by file, line,
 // text and original text anchor, which TextAnchor recovers from the query.
-func ApplySpanCorrections(commit string, records []Record) {
+// It returns the ids of the records a correction matched.
+func ApplySpanCorrections(commit string, records []Record) (applied []string) {
 	if commit != spanCorrectionCommit {
-		return
+		return nil
 	}
 	for i := range records {
 		r := &records[i]
@@ -87,7 +89,30 @@ func ApplySpanCorrections(commit string, records []Record) {
 			continue
 		}
 		r.Start, r.End = &fix.corrected.Start, &fix.corrected.End
+		applied = append(applied, r.ID)
 	}
+	return applied
+}
+
+// UnappliedSpanCorrections returns, sorted, the listed ids not in applied: the
+// lines that matched no record. It is meaningful only for a build of the whole
+// pin, and is empty at any other commit.
+func UnappliedSpanCorrections(commit string, applied []string) []string {
+	if commit != spanCorrectionCommit {
+		return nil
+	}
+	seen := make(map[string]bool, len(applied))
+	for _, id := range applied {
+		seen[id] = true
+	}
+	var dead []string
+	for id := range spanCorrections {
+		if !seen[id] {
+			dead = append(dead, id)
+		}
+	}
+	slices.Sort(dead)
+	return dead
 }
 
 // HasSpanCorrection reports whether a correction is listed for id.

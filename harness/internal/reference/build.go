@@ -34,6 +34,8 @@ type SuiteCounts struct {
 	// Variants whose name sets an option value the test case does not list.
 	VariantMismatch int `json:"variant_mismatch"`
 	Stats
+	// AppliedCorrections lists the records that took a listed span.
+	AppliedCorrections []string `json:"-"`
 }
 
 // BuildSuite parses every `.types` file in baselineDir (sorted by name),
@@ -79,7 +81,7 @@ func BuildSuite(suite, baselineDir, testsRoot string, out *Outputs, filter strin
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", base, err)
 		}
-		ApplySpanCorrections(out.ReferenceCommit, recs)
+		c.AppliedCorrections = append(c.AppliedCorrections, ApplySpanCorrections(out.ReferenceCommit, recs)...)
 		if out.Answers != nil {
 			b, err := jsonl(recs)
 			if err != nil {
@@ -253,4 +255,5 @@ func (c *SuiteCounts) Add(o *SuiteCounts) {
 	c.InvalidPath += o.InvalidPath
 	c.VariantMismatch += o.VariantMismatch
 	c.Stats.Add(o.Stats)
+	c.AppliedCorrections = append(c.AppliedCorrections, o.AppliedCorrections...)
 }
