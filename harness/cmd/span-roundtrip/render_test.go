@@ -189,6 +189,33 @@ func TestVariantOptionMismatch(t *testing.T) {
 	}
 }
 
+func TestAuditReportsAmbiguousSpans(t *testing.T) {
+	// One entry for two places: the text anchor is the first.
+	const baseline = "//// [tests/cases/a.ts] ////\r\n\r\n=== a.ts ===\r\n[]; [];\r\n>[] : never[]\r\n\r\n"
+	units := []testcase.Unit{{Path: "/.src/a.ts", Content: "[]; [];"}}
+	for _, tc := range []struct {
+		name       string
+		start, end int
+		want       string
+	}{
+		{"dumper at the anchor", 0, 2, ""},
+		{"dumper elsewhere", 4, 6, `ambiguous span differs: {"id":"compiler/a#a.ts#0","text":"[]","old":[0,2],"new":[4,6]}`},
+	} {
+		facts := []fact{
+			{File: "/.src/a.ts", Section: true},
+			{File: "/.src/a.ts", Line: 1, Text: "[]", Start: &tc.start, End: &tc.end},
+		}
+		var counts spanCounts
+		var got string
+		if err := counts.auditSpans("compiler/a", []byte(baseline), units, facts); err != nil {
+			got = err.Error()
+		}
+		if got != tc.want || counts != (spanCounts{ambiguous: 1}) {
+			t.Errorf("%s: got %q and %+v, want %q", tc.name, got, counts, tc.want)
+		}
+	}
+}
+
 func TestCheckAmbiguous(t *testing.T) {
 	// The listed entry moves this anchor from 90..92 to 95..97.
 	const id = "compiler/2dArrays#2dArrays.ts#6"

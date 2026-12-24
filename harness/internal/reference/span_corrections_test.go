@@ -56,3 +56,27 @@ func TestSpanCorrections(t *testing.T) {
 		})
 	}
 }
+
+func TestUnappliedSpanCorrections(t *testing.T) {
+	const id = "compiler/2dArrays#2dArrays.ts#6" // [] at 90..92
+	for _, tc := range []struct {
+		name, id, text string
+		start          int
+		matches        bool
+	}{
+		{"match", id, "[]", 90, true},
+		{"unknown id", id + "0", "[]", 90, false},
+		{"wrong text", id, "x", 90, false},
+		{"wrong old span", id, "[]", 91, false},
+	} {
+		end := 92
+		applied := ApplySpanCorrections(spanCorrectionCommit, []Record{{ID: tc.id, Text: tc.text, Start: &tc.start, End: &end}})
+		dead := UnappliedSpanCorrections(spanCorrectionCommit, applied)
+		if slices.Contains(dead, id) == tc.matches || !slices.IsSorted(dead) {
+			t.Errorf("%s: applied %v, %s unapplied = %v", tc.name, applied, id, !tc.matches)
+		}
+	}
+	if dead := UnappliedSpanCorrections("", nil); len(dead) != 0 {
+		t.Errorf("%d unapplied without the pin", len(dead))
+	}
+}

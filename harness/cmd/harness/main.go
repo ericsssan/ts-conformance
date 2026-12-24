@@ -174,6 +174,13 @@ func build(c *common, co *corpus.Corpus, out *reference.Outputs) (*Counts, error
 		counts.Suites = append(counts.Suites, sc)
 		counts.Total.Add(sc)
 	}
+	// A filtered build does not see every record.
+	if c.filter == "" {
+		if dead := reference.UnappliedSpanCorrections(l.Commit, counts.Total.AppliedCorrections); len(dead) > 0 {
+			return nil, fmt.Errorf("%d listed span corrections match no record (unknown id, or wrong text or old span), first: %s",
+				len(dead), strings.Join(dead[:min(len(dead), 10)], ", "))
+		}
+	}
 	return counts, nil
 }
 

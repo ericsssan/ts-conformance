@@ -141,4 +141,6 @@ The reference build uses the verified dumper spans for those records (#31).
 It also uses them for the 1,696 ambiguous entries, in 613 cases, whose text
 anchor differs, such as `[]` in `2dArrays`. These keep their ambiguous flag.
 Ambiguous entries in skipped or mismatched cases keep their text anchors.
+A full reference build, such as `harness archive --check` in CI, fails on a
+listed span that matches no record.
 The six source gaps remain for the protocol self-check in #2.
