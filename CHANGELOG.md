@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reference parser version 4 uses verified dumper offsets for 1,696 ambiguous entries, which stay flagged ambiguous. Both reference archive hashes change (#31).
 - Reference parser version 3 uses verified dumper offsets for 23 reference spans. Both reference archive hashes change (#31).
 - Add a manual Tier 2 span audit for the pinned TypeScript 7.0.2 compiler. It compares rendered baselines byte for byte, checks span nesting, and compares unambiguous Tier 1 anchors (#2).
 

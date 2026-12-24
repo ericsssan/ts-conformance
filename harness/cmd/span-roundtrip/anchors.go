@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -62,6 +63,9 @@ func (c *spanCounts) auditSpans(test string, baseline []byte, units []testcase.U
 		for i, r := range records {
 			if r.Has(reference.FlagAmbiguousAnchor) || r.Has(reference.FlagAmbiguousSplit) {
 				c.ambiguous++
+				if err := checkAmbiguous(r, entries[i]); err != nil {
+					problems = append(problems, err)
+				}
 				continue
 			}
 			if r.Has(reference.FlagUnanchored) {
@@ -82,6 +86,38 @@ func (c *spanCounts) auditSpans(test string, baseline []byte, units []testcase.U
 		problems = append(problems, fmt.Errorf("span dump has extra sections"))
 	}
 	return errors.Join(problems...)
+}
+
+// checkAmbiguous requires an anchored ambiguous entry to have the dumper's
+// span. The message carries the line to add to the reference's
+// ambiguous_spans.jsonl; dumper_text and dumper_line appear only when the
+// dumper's entry differs in more than the span.
+func checkAmbiguous(r reference.Record, f fact) error {
+	if r.Start == nil || r.End == nil || f.Start == nil || f.End == nil ||
+		(*f.Start == *r.Start && *f.End == *r.End) {
+		return nil
+	}
+	line := struct {
+		ID         string `json:"id"`
+		Text       string `json:"text"`
+		Old        [2]int `json:"old"`
+		New        [2]int `json:"new"`
+		DumperText string `json:"dumper_text,omitempty"`
+		DumperLine int    `json:"dumper_line,omitempty"`
+	}{ID: r.ID, Text: r.Text, Old: [2]int{*r.Start, *r.End}, New: [2]int{*f.Start, *f.End}}
+	if text := tier1Paths.Replace(nodeLines.ReplaceAllString(f.Text, "")); text != r.Text {
+		line.DumperText = text
+	}
+	if f.Line != r.Line+1 {
+		line.DumperLine = f.Line
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(line); err != nil {
+		return err
+	}
+	return fmt.Errorf("ambiguous span differs: %s", strings.TrimSpace(b.String()))
 }
 
 func checkNesting(entries []fact) error {

@@ -50,7 +50,7 @@ Before any git call on a reused checkout the harness reads `.git/config` and `co
 - Test cases are decoded as tsgo's VFS does (UTF-16 by BOM, UTF-8 BOM dropped) and split into files as tsgo's runner does (`// @name: value` directives removed, `@filename` starts a file, lines joined with `\n`, leading blank lines dropped). Relative file names are rooted at `/.src`, which is what the runner uses at the pin.
 - Each `=== file ===` section is aligned line by line with the file's ECMAScript lines (the writer may insert one blank line before a chunk of source), which gives each entry its zero-based line.
 - Split and anchoring follow DESIGN.md 2.2: every ` : ` is tried, a split fits when its left side matches the source at a token boundary on the entry's line (line breaks removed), the longest fitting split wins and more than one fit is `ambiguous_split`; entries with the same line and text take candidates in order, with `ambiguous_anchor` and `unanchored` when the counts differ.
-- At the TypeScript 7.0.2 pin, 23 reference entries use verified dumper spans. For these queries, baselines adapters match using the original text anchors.
+- At the TypeScript 7.0.2 pin, reference records use the dumper spans for 23 unambiguous entries and for 1,696 ambiguous entries whose text anchor differs; the latter keep their ambiguous flag. For all of these queries, baselines adapters match using the original text anchors.
 - Entries with empty text are zero-width nodes from error recovery and are always `unanchored` (`empty_text` in the counts).
 
 ## Runner
@@ -85,7 +85,7 @@ The tmpfs lives as long as the container, so the disk cap covers the adapter pro
 Adapters live in `adapters/<name>/` (DESIGN.md 3.1); `internal/adapter` reads `adapter.toml` (`name`, `repository`, `kind`, `run`, `image`, `lib`, `maintainers`, `placeholders`; unknown keys refused).
 
 - **protocol** adapters speak DESIGN.md 3.2 over stdin and stdout. `run` is an argv list; `{build}` is the build directory (`/adapter` in the container).
-- **baselines** adapters write `.types` baselines for the whole corpus (`{tests}` in, `{out}/<suite>/<variant>.types` out). The harness checks the output tree (regular files with one link only), parses each file with the reference parser against the same test case, and an entry answers the reference entry with the same file, line, text and span. A test with no `.types` file is `crash`, an unparsable one `parse-error`.
+- **baselines** adapters write `.types` baselines for the whole corpus (`{tests}` in, `{out}/<suite>/<variant>.types` out). The harness checks the output tree (regular files with one link only), parses each file with the reference parser against the same test case, and an entry answers the reference entry with the same file, line, text and text anchor. A test with no `.types` file is `crash`, an unparsable one `parse-error`.
 
 ## Packages
 

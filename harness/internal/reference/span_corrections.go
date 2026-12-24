@@ -1,14 +1,18 @@
 package reference
 
+import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
+	"io"
+)
+
 const spanCorrectionCommit = "1e4744d68260a7cb91b62b12edc3f6a2187faaf1"
 
 // The verified dumper preserves trailing line breaks lost by flattening
 // recovered JSX expressions. It also gives both repeated super entries
 // the same span. The text baseline alone cannot recover those offsets.
-var spanCorrections = map[string]struct {
-	text           string
-	old, corrected Span
-}{
+var spanCorrections = map[string]spanCorrection{
 	"compiler/parseJsxElementInUnaryExpressionNoCrash3#a.js#0":        {"!< {:>", Span{0, 6}, Span{0, 8}},
 	"compiler/parseJsxElementInUnaryExpressionNoCrash3#a.js#1":        {"< {:>", Span{1, 6}, Span{1, 8}},
 	"compiler/parseUnaryExpressionNoTypeAssertionInJsx1#index.js#3":   {"+ <number> x;", Span{28, 41}, Span{28, 42}},
@@ -34,8 +38,41 @@ var spanCorrections = map[string]struct {
 	"conformance/jsxUnclosedParserRecovery#jsxParserRecovery.tsx#276": {"<diddy<boolean> bananas=\"please\">    Cranky Wrinkly Funky", Span{3429, 3487}, Span{3429, 3488}},
 }
 
+type spanCorrection struct {
+	text           string
+	old, corrected Span
+}
+
+// ambiguousSpans lists the ambiguous entries whose text anchor differs from
+// the dumper's span, one JSON object per line, sorted. span-roundtrip fails
+// on any that is missing or wrong, and prints the line it expects.
+//
+//go:embed ambiguous_spans.jsonl
+var ambiguousSpans []byte
+
+func init() {
+	d := json.NewDecoder(bytes.NewReader(ambiguousSpans))
+	d.DisallowUnknownFields()
+	for {
+		var e struct {
+			ID, Text string
+			Old, New [2]int
+		}
+		if err := d.Decode(&e); err == io.EOF {
+			return
+		} else if err != nil {
+			panic("ambiguous_spans.jsonl: " + err.Error())
+		}
+		if _, dup := spanCorrections[e.ID]; dup {
+			panic("ambiguous_spans.jsonl: duplicate " + e.ID)
+		}
+		spanCorrections[e.ID] = spanCorrection{e.Text, Span{e.Old[0], e.Old[1]}, Span{e.New[0], e.New[1]}}
+	}
+}
+
 // ApplySpanCorrections uses verified dumper offsets for specific reference
-// records at the pinned commit. Baselines adapters match by file, line,
+// records at the pinned commit. Flags are kept: an ambiguous entry stays
+// out of the unambiguous-only metrics. Baselines adapters match by file, line,
 // text and original text anchor, which TextAnchor recovers from the query.
 func ApplySpanCorrections(commit string, records []Record) {
 	if commit != spanCorrectionCommit {
@@ -46,7 +83,7 @@ func ApplySpanCorrections(commit string, records []Record) {
 		fix, ok := spanCorrections[r.ID]
 		if !ok || r.Text != fix.text || r.Start == nil || r.End == nil ||
 			*r.Start != fix.old.Start || *r.End != fix.old.End ||
-			r.Has(FlagAmbiguousAnchor) || r.Has(FlagAmbiguousSplit) || r.Has(FlagUnanchored) {
+			r.Has(FlagUnanchored) {
 			continue
 		}
 		r.Start, r.End = &fix.corrected.Start, &fix.corrected.End
@@ -54,6 +91,7 @@ func ApplySpanCorrections(commit string, records []Record) {
 }
 
 // TextAnchor gives the original text anchor for a corrected reference query.
+// Any other commit, text or span is returned unchanged.
 func TextAnchor(commit, id, text string, start, end int) (int, int) {
 	if commit != spanCorrectionCommit {
 		return start, end

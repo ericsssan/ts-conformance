@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 	"github.com/ericsssan/ts-conformance/harness/internal/testcase"
 )
 
@@ -185,5 +186,18 @@ func TestVariantOptionMismatch(t *testing.T) {
 	reason, err := compare("", dir, "compiler/a(target=es2020)", baseline, root, &spans)
 	if reason != "" || err == nil || !strings.Contains(err.Error(), "variant option differs") {
 		t.Fatalf("reason %q, error %v", reason, err)
+	}
+}
+
+func TestCheckAmbiguous(t *testing.T) {
+	start, end, other := 0, 1, 3
+	r := reference.Record{ID: "compiler/a#a.ts#0", Text: "<", Start: &start, End: &end}
+	if err := checkAmbiguous(r, fact{Line: 1, Text: "<", Start: &start, End: &end}); err != nil {
+		t.Errorf("same span: %v", err)
+	}
+	err := checkAmbiguous(r, fact{Line: 1, Text: "<", Start: &other, End: &other})
+	const want = `ambiguous span differs: {"id":"compiler/a#a.ts#0","text":"<","old":[0,1],"new":[3,3]}`
+	if err == nil || err.Error() != want {
+		t.Errorf("got %v, want %s", err, want)
 	}
 }
