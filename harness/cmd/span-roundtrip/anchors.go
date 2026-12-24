@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -55,6 +56,7 @@ func (c *spanCounts) auditSpans(test string, baseline []byte, units []testcase.U
 			continue
 		}
 		records, _ := reference.BuildRecords(test, reference.FileInput{Name: section.Name, Source: source, Entries: raw}, false)
+		anchored := slices.Clone(records)
 		reference.ApplySpanCorrections(commit, records)
 		if len(records) != len(entries) {
 			problems = append(problems, fmt.Errorf("%s: Tier 1 has %d entries, dumper has %d", section.Name, len(records), len(entries)))
@@ -63,7 +65,7 @@ func (c *spanCounts) auditSpans(test string, baseline []byte, units []testcase.U
 		for i, r := range records {
 			if r.Has(reference.FlagAmbiguousAnchor) || r.Has(reference.FlagAmbiguousSplit) {
 				c.ambiguous++
-				if err := checkAmbiguous(r, entries[i]); err != nil {
+				if err := checkAmbiguous(commit, anchored[i], entries[i]); err != nil {
 					problems = append(problems, err)
 				}
 				continue
@@ -89,12 +91,24 @@ func (c *spanCounts) auditSpans(test string, baseline []byte, units []testcase.U
 }
 
 // checkAmbiguous requires an anchored ambiguous entry to have the dumper's
-// span. The message carries the line to add to the reference's
-// ambiguous_spans.jsonl; dumper_text and dumper_line appear only when the
-// dumper's entry differs in more than the span.
-func checkAmbiguous(r reference.Record, f fact) error {
-	if r.Start == nil || r.End == nil || f.Start == nil || f.End == nil ||
-		(*f.Start == *r.Start && *f.End == *r.End) {
+// span once the listed correction is applied. r is the record before
+// correction, so its span is the text anchor. An entry whose dumper span is
+// the anchor must not be listed. Otherwise the message carries the line that
+// ambiguous_spans.jsonl needs; dumper_text and dumper_line appear only when
+// the dumper's entry differs in more than the span.
+func checkAmbiguous(commit string, r reference.Record, f fact) error {
+	if r.Start == nil || r.End == nil || f.Start == nil || f.End == nil {
+		return nil
+	}
+	if *f.Start == *r.Start && *f.End == *r.End {
+		if reference.HasSpanCorrection(commit, r.ID) {
+			return fmt.Errorf("ambiguous span is listed but the dumper has the text anchor, remove it: %s", r.ID)
+		}
+		return nil
+	}
+	corrected := []reference.Record{r}
+	reference.ApplySpanCorrections(commit, corrected)
+	if c := corrected[0]; *f.Start == *c.Start && *f.End == *c.End {
 		return nil
 	}
 	line := struct {

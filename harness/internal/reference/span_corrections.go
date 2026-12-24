@@ -90,6 +90,12 @@ func ApplySpanCorrections(commit string, records []Record) {
 	}
 }
 
+// HasSpanCorrection reports whether a correction is listed for id.
+func HasSpanCorrection(commit, id string) bool {
+	_, ok := spanCorrections[id]
+	return ok && commit == spanCorrectionCommit
+}
+
 // TextAnchor gives the original text anchor for a corrected reference query.
 // Any other commit, text or span is returned unchanged.
 func TextAnchor(commit, id, text string, start, end int) (int, int) {
