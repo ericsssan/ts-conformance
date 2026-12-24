@@ -1,4 +1,6 @@
 # Harness output (reference JSONL, counts) is never committed.
 /out/
 *.jsonl
+# Embedded by harness/internal/reference, so it is source.
+!/harness/internal/reference/ambiguous_spans.jsonl
 /harness/harness

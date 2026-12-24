@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -54,6 +56,7 @@ func (c *spanCounts) auditSpans(test string, baseline []byte, units []testcase.U
 			continue
 		}
 		records, _ := reference.BuildRecords(test, reference.FileInput{Name: section.Name, Source: source, Entries: raw}, false)
+		anchored := slices.Clone(records)
 		reference.ApplySpanCorrections(commit, records)
 		if len(records) != len(entries) {
 			problems = append(problems, fmt.Errorf("%s: Tier 1 has %d entries, dumper has %d", section.Name, len(records), len(entries)))
@@ -62,6 +65,9 @@ func (c *spanCounts) auditSpans(test string, baseline []byte, units []testcase.U
 		for i, r := range records {
 			if r.Has(reference.FlagAmbiguousAnchor) || r.Has(reference.FlagAmbiguousSplit) {
 				c.ambiguous++
+				if err := checkAmbiguous(commit, anchored[i], entries[i]); err != nil {
+					problems = append(problems, err)
+				}
 				continue
 			}
 			if r.Has(reference.FlagUnanchored) {
@@ -82,6 +88,50 @@ func (c *spanCounts) auditSpans(test string, baseline []byte, units []testcase.U
 		problems = append(problems, fmt.Errorf("span dump has extra sections"))
 	}
 	return errors.Join(problems...)
+}
+
+// checkAmbiguous requires an anchored ambiguous entry to have the dumper's
+// span once the listed correction is applied. r is the record before
+// correction, so its span is the text anchor. An entry whose dumper span is
+// the anchor must not be listed. Otherwise the message carries the line that
+// ambiguous_spans.jsonl needs; dumper_text and dumper_line appear only when
+// the dumper's entry differs in more than the span.
+func checkAmbiguous(commit string, r reference.Record, f fact) error {
+	if r.Start == nil || r.End == nil || f.Start == nil || f.End == nil {
+		return nil
+	}
+	if *f.Start == *r.Start && *f.End == *r.End {
+		if reference.HasSpanCorrection(commit, r.ID) {
+			return fmt.Errorf("ambiguous span is listed but the dumper has the text anchor, remove it: %s", r.ID)
+		}
+		return nil
+	}
+	corrected := []reference.Record{r}
+	reference.ApplySpanCorrections(commit, corrected)
+	if c := corrected[0]; *f.Start == *c.Start && *f.End == *c.End {
+		return nil
+	}
+	line := struct {
+		ID         string `json:"id"`
+		Text       string `json:"text"`
+		Old        [2]int `json:"old"`
+		New        [2]int `json:"new"`
+		DumperText string `json:"dumper_text,omitempty"`
+		DumperLine int    `json:"dumper_line,omitempty"`
+	}{ID: r.ID, Text: r.Text, Old: [2]int{*r.Start, *r.End}, New: [2]int{*f.Start, *f.End}}
+	if text := tier1Paths.Replace(nodeLines.ReplaceAllString(f.Text, "")); text != r.Text {
+		line.DumperText = text
+	}
+	if f.Line != r.Line+1 {
+		line.DumperLine = f.Line
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(line); err != nil {
+		return err
+	}
+	return fmt.Errorf("ambiguous span differs: %s", strings.TrimSpace(b.String()))
 }
 
 func checkNesting(entries []fact) error {

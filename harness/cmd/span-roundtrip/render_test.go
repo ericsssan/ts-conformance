@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 	"github.com/ericsssan/ts-conformance/harness/internal/testcase"
 )
 
@@ -185,5 +186,38 @@ func TestVariantOptionMismatch(t *testing.T) {
 	reason, err := compare("", dir, "compiler/a(target=es2020)", baseline, root, &spans)
 	if reason != "" || err == nil || !strings.Contains(err.Error(), "variant option differs") {
 		t.Fatalf("reason %q, error %v", reason, err)
+	}
+}
+
+func TestCheckAmbiguous(t *testing.T) {
+	// The listed entry moves this anchor from 90..92 to 95..97.
+	const id = "compiler/2dArrays#2dArrays.ts#6"
+	const remove = "ambiguous span is listed but the dumper has the text anchor, remove it: " + id
+	differs := func(id, spans string) string {
+		return `ambiguous span differs: {"id":"` + id + `","text":"[]",` + spans + `}`
+	}
+	for _, tc := range []struct {
+		name, id       string
+		anchor, dumper reference.Span
+		want           string
+	}{
+		{"unlisted, at the anchor", "compiler/a#a.ts#0", reference.Span{Start: 90, End: 92}, reference.Span{Start: 90, End: 92}, ""},
+		{"unlisted, moved", "compiler/a#a.ts#0", reference.Span{Start: 90, End: 92}, reference.Span{Start: 95, End: 97},
+			differs("compiler/a#a.ts#0", `"old":[90,92],"new":[95,97]`)},
+		{"listed, right", id, reference.Span{Start: 90, End: 92}, reference.Span{Start: 95, End: 97}, ""},
+		{"listed, wrong new", id, reference.Span{Start: 90, End: 92}, reference.Span{Start: 99, End: 101},
+			differs(id, `"old":[90,92],"new":[99,101]`)},
+		{"listed, wrong old", id, reference.Span{Start: 80, End: 82}, reference.Span{Start: 95, End: 97},
+			differs(id, `"old":[80,82],"new":[95,97]`)},
+		{"listed, dumper at the anchor", id, reference.Span{Start: 90, End: 92}, reference.Span{Start: 90, End: 92}, remove},
+	} {
+		r := reference.Record{ID: tc.id, Text: "[]", Start: &tc.anchor.Start, End: &tc.anchor.End}
+		var got string
+		if err := checkAmbiguous(commit, r, fact{Line: 1, Text: "[]", Start: &tc.dumper.Start, End: &tc.dumper.End}); err != nil {
+			got = err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

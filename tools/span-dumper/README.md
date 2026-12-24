@@ -91,7 +91,10 @@ The audit checks that spans are nested or disjoint and compares offsets
 against reference anchors for byte-matching cases. For the 23 corrected
 entries, the reference offsets come from the dumper, so the offset comparison
 for those entries provides no independent check. The audit reports compared,
-ambiguous, and unanchored entries separately. The byte comparison
+ambiguous, and unanchored entries separately. An anchored ambiguous entry
+whose span differs from the dumper also fails its case, and the message
+carries the line that `harness/internal/reference/ambiguous_spans.jsonl`
+needs. The byte comparison
 alone cannot establish node kind or distinguish identical expressions on
 the same line.
 
@@ -135,4 +138,7 @@ line breaks, which the baseline writer removes from the expression text.
 In `superAccess2`, two entries describe the same `super` token. The original
 text anchor picked a word in a comment for the second entry.
 The reference build uses the verified dumper spans for those records (#31).
+It also uses them for the 1,696 ambiguous entries, in 613 cases, whose text
+anchor differs, such as `[]` in `2dArrays`. These keep their ambiguous flag.
+Ambiguous entries in skipped or mismatched cases keep their text anchors.
 The six source gaps remain for the protocol self-check in #2.

@@ -1,6 +1,7 @@
 package reference
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +30,10 @@ func TestSpanCorrections(t *testing.T) {
 			strings.Repeat(" ", 96) + "super;" + strings.Repeat(" ", 40) + "// super", "super",
 			append(make([]RawEntry, 10), RawEntry{Raw: "super : any"}, RawEntry{Raw: "super : typeof P"}),
 			Span{145, 150}, Span{96, 101}},
+		{"ambiguous array type", "compiler/2dArrays", "2dArrays.ts",
+			strings.Repeat(" ", 90) + "[]; []", "[]",
+			append(make([]RawEntry, 6), RawEntry{Raw: "[] : never[]"}),
+			Span{90, 92}, Span{95, 97}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			records, _ := BuildRecords(tc.variant, FileInput{Name: tc.file, Source: NewSource(tc.source), Entries: tc.entries}, true)
@@ -36,6 +41,7 @@ func TestSpanCorrections(t *testing.T) {
 			if r.Text != tc.text || r.Start == nil || r.End == nil {
 				t.Fatalf("entry failed to anchor: %+v", r)
 			}
+			flags := slices.Clone(r.Flags)
 			ApplySpanCorrections("", records)
 			if got := (Span{*r.Start, *r.End}); got != tc.old {
 				t.Fatalf("without the pin got %+v, want %+v", got, tc.old)
@@ -43,6 +49,9 @@ func TestSpanCorrections(t *testing.T) {
 			ApplySpanCorrections(spanCorrectionCommit, records)
 			if got := (Span{*r.Start, *r.End}); got != tc.corrected {
 				t.Fatalf("got %+v, want %+v", got, tc.corrected)
+			}
+			if !slices.Equal(r.Flags, flags) || tc.variant == "compiler/2dArrays" && !r.Has(FlagAmbiguousAnchor) {
+				t.Fatalf("flags %v, before %v", r.Flags, flags)
 			}
 		})
 	}

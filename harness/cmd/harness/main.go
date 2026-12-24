@@ -137,7 +137,7 @@ type Counts struct {
 	Partial bool `json:"partial,omitempty"`
 }
 
-const parserVersion = "3"
+const parserVersion = "4"
 
 func pinOf(l *lock.Lock) archive.Pin {
 	p := archive.Pin{Tag: l.Tag, Commit: l.Commit, TestsCommit: l.Commit, Layout: l.Layout, Suites: l.Suites}

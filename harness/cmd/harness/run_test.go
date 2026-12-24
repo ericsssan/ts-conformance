@@ -9,6 +9,8 @@ import (
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
 	"github.com/ericsssan/ts-conformance/harness/internal/config"
+	"github.com/ericsssan/ts-conformance/harness/internal/corpus"
+	"github.com/ericsssan/ts-conformance/harness/internal/lock"
 	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
 	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 	"github.com/ericsssan/ts-conformance/harness/internal/runner"
@@ -128,16 +130,43 @@ func TestImagePin(t *testing.T) {
 	}
 }
 
-// TestTextAnchor: a corrected span maps back to its text anchor.
 const correctionPin = "1e4744d68260a7cb91b62b12edc3f6a2187faaf1"
 
+// TestTextAnchor: a corrected span maps back to its text anchor, only at
+// the pin and for the same text and span.
 func TestTextAnchor(t *testing.T) {
-	id := "conformance/jsxInvalidEsprimaTestSuite#28.tsx#0"
-	if s, e := reference.TextAnchor(correctionPin, id, "<a b=}>;", 0, 9); s != 0 || e != 8 {
-		t.Fatalf("anchor %d..%d", s, e)
+	const id, text = "conformance/jsxInvalidEsprimaTestSuite#28.tsx#0", "<a b=}>;"
+	for _, tc := range []struct {
+		name, commit, id, text string
+		start, end, wantEnd    int
+	}{
+		{"corrected", correctionPin, id, text, 0, 9, 8},
+		{"other span", correctionPin, id, text, 0, 7, 7},
+		{"other commit", strings.Repeat("0", 40), id, text, 0, 9, 9},
+		{"other text", correctionPin, id, "<a b=<}>;", 0, 9, 9},
+		{"other id", correctionPin, id + "0", text, 0, 9, 9},
+	} {
+		if s, e := reference.TextAnchor(tc.commit, tc.id, tc.text, tc.start, tc.end); s != tc.start || e != tc.wantEnd {
+			t.Errorf("%s: anchor %d..%d, want %d..%d", tc.name, s, e, tc.start, tc.wantEnd)
+		}
 	}
-	if s, e := reference.TextAnchor(correctionPin, id, "<a b=}>;", 0, 7); s != 0 || e != 7 {
-		t.Fatalf("other span changed: %d..%d", s, e)
+	// An ambiguous entry: compiler/2dArrays entry 6.
+	if s, e := reference.TextAnchor(correctionPin, "compiler/2dArrays#2dArrays.ts#6", "[]", 95, 97); s != 90 || e != 92 {
+		t.Errorf("ambiguous entry: anchor %d..%d, want 90..92", s, e)
+	}
+}
+
+// TestBaselinesCommit: newBaselinesAnswerer passes the corpus commit on, so
+// that its queries are mapped back to text anchors.
+func TestBaselinesCommit(t *testing.T) {
+	co := &corpus.Corpus{Lock: &lock.Lock{Commit: correctionPin}}
+	b, err := newBaselinesAnswerer(&adapter.Adapter{Name: "fake"}, t.TempDir(), "", "", co, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.close()
+	if b.commit != correctionPin {
+		t.Fatalf("commit %q, want %q", b.commit, correctionPin)
 	}
 }
 

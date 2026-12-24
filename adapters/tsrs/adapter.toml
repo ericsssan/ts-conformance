@@ -1,7 +1,7 @@
 # tsrs adapter (DESIGN.md 3.1, CHECKERS.md). tsrs's own test runner writes
 # `.types` baselines in the upstream format; the harness parses them with the
 # reference parser and matches entries to the reference by file, line, text
-# and span. No adapter code: the run command is tsrs-test itself.
+# and text anchor. No adapter code: the run command is tsrs-test itself.
 name        = "tsrs"
 repository  = "https://github.com/oxc-project/tsrs"
 kind        = "baselines"
