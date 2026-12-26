@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"testing"
 
 	"github.com/microsoft/typescript-go/internal/testutil/harnessutil"
@@ -69,6 +70,9 @@ func TestProtocol(t *testing.T) {
 	out := json.NewEncoder(os.Stdout)
 	out.SetEscapeHTML(false)
 	os.Stdout = os.Stderr
+	// A soft limit at half of harness.toml's memory_bytes: the collector
+	// works harder before the harness's cap is reached.
+	debug.SetMemoryLimit(2 << 30)
 	in := bufio.NewReader(os.Stdin)
 	for served := 1; ; served++ {
 		// The harness caps the adapter's memory (harness.toml); the parse

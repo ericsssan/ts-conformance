@@ -77,7 +77,7 @@ case "$phase" in
         [ "$(git -C "$lib_checkout" rev-parse HEAD)" = "$lib_pin" ]
         git -C "$lib_checkout" diff --exit-code HEAD
         # dash needs explicit signal handlers to run the EXIT cleanup.
-        trap 'cd "$checkout"; rm -rf "$entry" "$protocol" "$libs"; git restore -- "$walker" "$util/harnessutil.go"' EXIT
+        trap 'cd "$checkout"; rm -rf "$entry" "$protocol" "$libs"; git restore -- "$walker" "$util/harnessutil.go" tsc/internal/repo/paths.go' EXIT
         trap 'exit 129' HUP
         trap 'exit 130' INT
         trap 'exit 143' TERM

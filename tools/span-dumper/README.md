@@ -3,7 +3,8 @@
 This reference-side tool uses the compiler and type baseline walker from
 TypeScript 7.0.2 at `1e4744d68260a7cb91b62b12edc3f6a2187faaf1`. The patches
 add start, end, and kind to the walker's result (`walker.patch`) and build the
-`tests/lib` declaration files into the binary (`harnessutil.patch`). The Go
+`tests/lib` declaration files into the binary, which then runs without its source
+tree (`harnessutil.patch`). The Go
 entry points reuse the runner's compilation helper, which requires a real
 `testing.T`. They choose root files the way the runner does, from an embedded
 `tsconfig.json` or `jsconfig.json` when the case has one.

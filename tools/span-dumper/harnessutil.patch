@@ -1,3 +1,19 @@
+diff --git a/tsc/internal/repo/paths.go b/tsc/internal/repo/paths.go
+index b383838..bc5f4ed 100644
+--- a/tsc/internal/repo/paths.go
++++ b/tsc/internal/repo/paths.go
+@@ -36,7 +36,10 @@ var rootPath = sync.OnceValue(func() string {
+ 		dir = filepath.Dir(dir)
+ 	}
+ 
+-	panic("could not find go.mod above " + filename)
++	// ts-conformance runs the binary without its source tree (in a
++	// container). Package initialisers resolve test data paths, and nothing
++	// reads them there.
++	return root
+ })
+ 
+ func RootPath() string {
 diff --git a/tsc/internal/testutil/harnessutil/harnessutil.go b/tsc/internal/testutil/harnessutil/harnessutil.go
 index a571b4c..830cc7b 100644
 --- a/tsc/internal/testutil/harnessutil/harnessutil.go
