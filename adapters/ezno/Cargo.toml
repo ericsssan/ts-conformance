@@ -1,0 +1,20 @@
+# The ts-conformance adapter for Ezno. The checker is the published crate of
+# Ezno release 0.0.23 (tag release/ezno-0.0.23, commit f270633a), pinned by
+# exact version here and by sha256 in Cargo.lock.
+[package]
+name = "ezno-adapter"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+ezno-checker = "=0.0.18"
+ezno-parser = "=0.1.7"
+serde_json = "=1.0.132"
+
+[profile.release]
+# A checker panic must unwind, so that it costs one test and not the process.
+panic = "unwind"
+
+[workspace]
