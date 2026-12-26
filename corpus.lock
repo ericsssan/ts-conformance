@@ -12,11 +12,14 @@ suites            = ["compiler", "conformance"]
 selfcheck_commit         = "1e4744d68260a7cb91b62b12edc3f6a2187faaf1"
 selfcheck_max_unanchored = 678
 selfcheck_max_misaligned = 3
+# Sent queries the tsgo self-check through the protocol may leave unanswered
+# (tools/span-dumper/README.md says which). It may give no differing answer.
+selfcheck_max_declined   = 6
 # sha256 of the uncompressed tar inside each reference archive built by
 # `harness archive` at this pin. The tar bytes depend only on the content,
 # not on the Go version (gzip is transport only and never hashed). These are
 # the trusted values: `harness verify` decompresses an archive under a size
 # cap and compares the tar's hash with them before it parses any header.
 # `harness archive --check` rebuilds both and compares; CI runs it.
-inputs_sha256     = "d146e812bade569d6b23c25aef5d7beb9f2935da0239d6c64b2812016ef9e21d"
-answers_sha256    = "7395f5f7c0522729ad865b67100d11d77a9c6874a072ca5caec14145abfbb5ff"
+inputs_sha256     = "dd9fd15d2419e33aa7f1d317b340a0bbe9038c02835f9206f0734b5cf9e811c0"
+answers_sha256    = "d541dc1102126a88a0dc5e834aade2569026ee72daa023bb4afb631205cd7c5f"

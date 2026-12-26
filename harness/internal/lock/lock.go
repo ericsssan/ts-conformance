@@ -38,6 +38,9 @@ type SelfCheckLimits struct {
 	Commit        string
 	MaxUnanchored int
 	MaxMisaligned int
+	// MaxDeclined bounds the queries the tsgo self-check through the
+	// protocol may leave unanswered (DESIGN.md 4.4).
+	MaxDeclined int
 }
 
 var (
@@ -69,6 +72,7 @@ func Parse(src string) (*Lock, error) {
 	ints := map[string]*int{
 		"selfcheck_max_unanchored": &l.SelfCheck.MaxUnanchored,
 		"selfcheck_max_misaligned": &l.SelfCheck.MaxMisaligned,
+		"selfcheck_max_declined":   &l.SelfCheck.MaxDeclined,
 	}
 	for key, v := range kv {
 		bad := func(want string) error {
@@ -93,7 +97,7 @@ func Parse(src string) (*Lock, error) {
 			return nil, fmt.Errorf("corpus.lock:%d: unknown key %q", v.Line, key)
 		}
 	}
-	for _, k := range []string{"selfcheck_commit", "selfcheck_max_unanchored", "selfcheck_max_misaligned"} {
+	for _, k := range []string{"selfcheck_commit", "selfcheck_max_unanchored", "selfcheck_max_misaligned", "selfcheck_max_declined"} {
 		if _, ok := kv[k]; !ok {
 			return nil, fmt.Errorf("corpus.lock: %s is required", k)
 		}
@@ -129,7 +133,7 @@ func (l *Lock) validate() error {
 		}
 	}
 	if l.SelfCheck.Commit != l.Commit {
-		return fmt.Errorf("corpus.lock: selfcheck_commit %q is not typescript_commit: the self-check limits were measured on another pin; re-measure them and update all three selfcheck_ keys", l.SelfCheck.Commit)
+		return fmt.Errorf("corpus.lock: selfcheck_commit %q is not typescript_commit: the self-check limits were measured on another pin; re-measure them and update all four selfcheck_ keys", l.SelfCheck.Commit)
 	}
 	for k, v := range map[string]string{"inputs_sha256": l.InputsSHA256, "answers_sha256": l.AnswersSHA256} {
 		if v != "" && !hex64.MatchString(v) {

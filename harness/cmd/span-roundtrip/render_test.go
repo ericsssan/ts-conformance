@@ -155,16 +155,6 @@ func TestAuditUsesCorrectedSpans(t *testing.T) {
 	}
 }
 
-func TestSeedSkip(t *testing.T) {
-	const expected = "compiler/declarationEmitReexportedSymlinkReference"
-	if err := checkSeedSkip(expected, linkSkip); err != nil {
-		t.Fatal(err)
-	}
-	if checkSeedSkip(expected, "") == nil || checkSeedSkip("compiler/another", linkSkip) == nil {
-		t.Fatal("accepted a change to the seed skips")
-	}
-}
-
 func TestVariantOptionMismatch(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "tests", "cases"), 0o700); err != nil {

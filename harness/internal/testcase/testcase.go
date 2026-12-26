@@ -67,7 +67,13 @@ func Split(code, fileName string) Test {
 	curName := ""
 	cwd := ""
 	for _, line := range lineDelimiter.Split(code, -1) {
-		if linkRe.MatchString(line) {
+		if m := linkRe.FindStringSubmatch(line); m != nil {
+			// `// @link: target -> link`, as the runner's
+			// parseSymlinkFromTest.
+			target, link := strings.TrimSpace(m[1]), strings.TrimSpace(m[2])
+			check(target)
+			check(link)
+			links[link] = target
 			continue
 		}
 		if m := optionRe.FindStringSubmatch(line); m != nil {

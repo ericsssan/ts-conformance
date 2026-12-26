@@ -52,6 +52,28 @@ type RunSummary struct {
 	Seconds           int64          `json:"seconds"`
 }
 
+// tsgoAdapter is the reference row that runs the pinned compiler through the
+// protocol (DESIGN.md 4.4). A run of it is a check of the harness.
+const tsgoAdapter = "tsgo"
+
+// protocolSelfCheckFailures lists why the tsgo row fails: any answer that is
+// not byte-equal to the reference, or more sent queries without an answer
+// than corpus.lock allows. A filtered run does not apply the allowance.
+func protocolSelfCheckFailures(s score.Summary, unanchored int, lim lock.SelfCheckLimits, partial bool) []string {
+	var f []string
+	a := s.All
+	if a.Covered == 0 {
+		f = append(f, "tsgo answered no query")
+	}
+	if a.Exact != a.Covered {
+		f = append(f, fmt.Sprintf("tsgo gave %d answers that differ from the reference", a.Covered-a.Exact))
+	}
+	if declined := a.N - unanchored - a.Covered; !partial && declined > lim.MaxDeclined {
+		f = append(f, fmt.Sprintf("tsgo declined %d sent queries > %d", declined, lim.MaxDeclined))
+	}
+	return f
+}
+
 // answerer answers the queries of one test variant.
 type answerer interface {
 	answer(suite string, in *reference.TestInput, qs []reference.Query) (*runner.Outcome, error)
@@ -357,6 +379,9 @@ func cmdRun(args []string) error {
 
 	res := sink.self.result()
 	fails := selfCheckFailures(res.Summary, &counts.Total, l.SelfCheck, counts.Partial)
+	if ad.Name == tsgoAdapter {
+		fails = append(fails, protocolSelfCheckFailures(sum.Summary, counts.Total.Unanchored, l.SelfCheck, counts.Partial)...)
+	}
 	res.Partial = counts.Partial
 	res.Pass = len(fails) == 0 && !counts.Partial
 	if err := writeJSON(filepath.Join(out, "summary.json"), sum); err != nil {

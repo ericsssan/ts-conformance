@@ -1,0 +1,6 @@
+compiler/augmentExportEquals2
+compiler/duplicatePackage
+compiler/duplicatePackage_globalMerge
+compiler/duplicatePackage_withErrors
+conformance/autoAccessorNoUseDefineForClassFields
+conformance/moduleResolutionWithExtensions

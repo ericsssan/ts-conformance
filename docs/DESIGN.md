@@ -35,7 +35,7 @@ Parsing has two known weak points, both measured and reported rather than hidden
 
 Unanchored entries are not sent to any adapter and count as no answer for every checker alike. Ambiguous and unanchored entries stay in the denominator, are counted in the report, and are left out of the unambiguous-only metrics (4.1) so readers can see how large the effect is.
 
-At the 7.0.2 pin, reference records use verified dumper offsets for 23 entries where text matching lost trailing JSX line breaks or picked a repeated word from a comment, and for 1,696 ambiguous entries where the text anchor differs from the dumper. The ambiguous entries keep their flag, so they stay out of the unambiguous-only metrics. The offset comparison provides no independent check for any of these entries because their reference offsets come from the dumper. Baselines adapters match them by their original text anchors. Ambiguous entries in cases the dumper audit skips or reports as mismatched keep their text anchor. A full reference build fails if a listed span matches no record.
+At the 7.0.2 pin, reference records use verified dumper offsets for 25 entries where text matching lost trailing JSX line breaks or picked a repeated word from a comment, and for 1,706 ambiguous entries where the text anchor differs from the dumper. The ambiguous entries keep their flag, so they stay out of the unambiguous-only metrics. The offset comparison provides no independent check for any of these entries because their reference offsets come from the dumper. Baselines adapters match them by their original text anchors. Ambiguous entries in cases the dumper audit skips or reports as mismatched keep their text anchor. A full reference build fails if a listed span matches no record.
 
 **Tier 2, span dump (required for M2).** The [span dumper](../tools/span-dumper/README.md) builds inside a checkout of the pinned compiler. Its `walker.patch` adds byte offsets and node kind to the existing baseline walker. The dump uses full virtual paths and begins each file with a section record:
 
@@ -136,7 +136,7 @@ maintainers = ["@handle"]          # people who reviewed the adapter
 
 Limits and the ref policy are harness-wide, in `harness.toml`, and the same for every checker:
 
-- per-test timeout 30 s, memory 4 GB, adapter disk 1 GB, stdout 64 MB per test and 1 MB per JSON line, stderr 1 MB per test (the rest is dropped);
+- per-test timeout 30 s, memory 4 GB, adapter disk 1 GB, stdout 64 MB per test and 16 MB per JSON line (a reply is one line with every result of a test; the largest tsgo reply is about 6 MB), stderr 1 MB per test (the rest is dropped);
 - ref policy: the checker's latest tagged release; a checker with no releases is tracked at its default-branch HEAD at run time. The resolved commit is always recorded.
 
 An adapter may override a limit or the ref policy only when that checker's own maintainers ask for it. The exception, with a link to the request, is listed on the checker's page.
@@ -323,7 +323,7 @@ Adding a rule needs a pull request with examples and the change it makes to ever
 
 Three rows are scored like checkers but shown apart from them:
 
-- **tsgo self-check**: tsgo run through the same protocol as every checker. The adapter is the tier 2 dumper: it receives the files and options the harness sends, compiles them with the pinned tsgo, and answers the queries. Must be 100% on every metric. Anything less fails the whole run as a harness bug: nothing is published that week, and the previous week's results stay up. This checks the whole path (test extraction, options, anchoring, protocol, scoring). Until tier 2 exists, the tier 1 self-check only compares parsed baselines with themselves, so it checks the parser and the scorer and nothing else; the site says so.
+- **tsgo self-check**: tsgo run through the same protocol as every checker. The adapter is the tier 2 dumper: it receives the files and options the harness sends, compiles them with the pinned tsgo, and answers the queries. Every answer must be byte-equal to the reference, and every query that is sent must be answered, apart from the number `selfcheck_max_declined` in `corpus.lock` allows. Anything less fails the whole run as a harness bug: nothing is published that week, and the previous week's results stay up. This checks the whole path (test extraction, options, anchoring, protocol, scoring). Until tier 2 exists, the tier 1 self-check only compares parsed baselines with themselves, so it checks the parser and the scorer and nothing else; the site says so.
 - **tsc 6**: TypeScript 6.0's harness run on the same corpus. Shows how much TypeScript itself changed between 6 and 7, which is a useful floor for reading every other row.
 - **Constant `any`**: a built-in adapter that answers `any` to every query. Its scores are the floor any checker gets for free by never giving up, and the line every other row should be read against.
 
@@ -373,7 +373,7 @@ A checker whose build fails keeps last week's numbers on the site, marked stale 
 
 Archived checkers (stc) are run once at their final commit through manual dispatch and kept as historical rows.
 
-If the tsgo self-check is below 100%, the whole run fails and nothing is published (4.4).
+If the tsgo self-check fails, the whole run fails and nothing is published (4.4).
 
 ### 5.3 Outputs
 
@@ -425,7 +425,7 @@ Maintainer review is asked for and recorded, not required: a public checker can 
 
 - **Display, not semantics.** See 4.3. A normalised match is still a string comparison.
 - **Reference drift.** tsgo baselines change between releases, and the Go walker is still missing the TypeScript 6 underline output. Pins are explicit so numbers are comparable within a pin.
-- **tsgo non-determinism.** tsgo checks with several checkers in parallel, and some of its output can depend on checker count and file order (tsrs documents diagnostic differences of this kind). The baselines come from the test runner's fixed configuration, and the normaliser's union sorting absorbs order differences in types. Any remaining instability makes the tsgo self-check fall below 100%, which fails the run (4.4) until the cause is fixed.
+- **tsgo non-determinism.** tsgo checks with several checkers in parallel, and some of its output can depend on checker count and file order (tsrs documents diagnostic differences of this kind). The baselines come from the test runner's fixed configuration, and the normaliser's union sorting absorbs order differences in types. Any remaining instability makes the tsgo self-check give a differing answer, which fails the run (4.4) until the cause is fixed.
 - **Tier 1 ambiguity.** Some entries are anchored by line and text only. Those entries are counted and reported. This limitation goes away once reference records use tier 2 spans.
 - **The corpus and the answers are public.** The test corpus and tsgo's baselines are published by Microsoft, and ts-conformance's reference archives are public too. The sandbox (3.2) stops an adapter from reading the answers at run time, but nothing stops a checker from being tuned to this corpus, or in the extreme from embedding answers in its build. Checker and adapter source is public, so the extreme case is visible to anyone who looks. Hiding ts-conformance's answers archive from checker jobs cannot prevent this. What limits it is the offline build (3.2), reviewed adapters (3.4), and the high-score flag (4.1). Scores measure agreement on TypeScript's regression suite, not on held-out code, and checkers developed against this corpus will score higher on it than on code they have never seen. A held-out track (types for real-world code computed by tsgo inside the trusted job, with only aggregates published) is possible later; it is not planned in M1 to M4.
 - **Options and libs.** Tests set many compiler options. A checker that ignores options or ships its own lib definitions will lose points for that alone. The site states each adapter's handling.

@@ -1,0 +1,56 @@
+diff --git a/tsc/internal/testutil/harnessutil/harnessutil.go b/tsc/internal/testutil/harnessutil/harnessutil.go
+index a571b4c..830cc7b 100644
+--- a/tsc/internal/testutil/harnessutil/harnessutil.go
++++ b/tsc/internal/testutil/harnessutil/harnessutil.go
+@@ -2,6 +2,7 @@ package harnessutil
+ 
+ import (
+ 	"context"
++	"embed"
+ 	"fmt"
+ 	"io"
+ 	"io/fs"
+@@ -153,10 +154,6 @@ func CompileFilesEx(
+ 		}
+ 	}
+ 
+-	if includeLibDir {
+-		repo.SkipIfNoTypeScriptSubmodule(t)
+-	}
+-
+ 	// !!!
+ 	// ts.assign(options, ts.convertToOptionsWithAbsolutePaths(options, path => ts.getNormalizedAbsolutePath(path, currentDirectory)));
+ 	if compilerOptions.OutDir != "" {
+@@ -238,10 +235,16 @@ func CompileFilesEx(
+ 	return result
+ }
+ 
++//go:embed all:tsconformance_lib
++var tsconformanceLib embed.FS
++
+ var testLibFolderMap = sync.OnceValue(func() map[string]any {
+ 	testfs := make(map[string]any)
+-	libfs := os.DirFS(filepath.Join(repo.TypeScriptSubmodulePath(), "tests", "lib"))
+-	err := fs.WalkDir(libfs, ".", func(path string, d fs.DirEntry, err error) error {
++	libfs, err := fs.Sub(tsconformanceLib, "tsconformance_lib")
++	if err != nil {
++		panic(err)
++	}
++	err = fs.WalkDir(libfs, ".", func(path string, d fs.DirEntry, err error) error {
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -472,6 +475,13 @@ type SourceFileCacheKey struct {
+ 	scriptKind core.ScriptKind
+ }
+ 
++// ResetSourceFileCache drops every cached parse. A process that compiles the
++// whole corpus would otherwise keep every test file's syntax tree. No
++// compilation may be running.
++func ResetSourceFileCache() {
++	sourceFileCache = collections.SyncMap[SourceFileCacheKey, *ast.SourceFile]{}
++}
++
+ func GetSourceFileCacheKey(opts ast.SourceFileParseOptions, text string, scriptKind core.ScriptKind) SourceFileCacheKey {
+ 	return SourceFileCacheKey{
+ 		opts:       opts,

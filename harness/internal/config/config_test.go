@@ -13,7 +13,7 @@ func TestRepoConfig(t *testing.T) {
 	}
 	// DESIGN.md 3.1 values.
 	want := Limits{TimeoutSeconds: 30, MemoryBytes: 4 << 30, DiskBytes: 1 << 30,
-		StdoutBytes: 64 << 20, StdoutLineBytes: 1 << 20, StderrBytes: 1 << 20, Pids: 512, MaxConsecutiveFailures: 50}
+		StdoutBytes: 64 << 20, StdoutLineBytes: 16 << 20, StderrBytes: 1 << 20, Pids: 512, MaxConsecutiveFailures: 50}
 	if c.Limits != want || c.MaxWorkers != 4 || c.RefPolicy != RefLatestRelease || c.RefPolicyFallback != RefDefaultBranchHead {
 		t.Fatalf("got %+v", c)
 	}
@@ -32,7 +32,7 @@ func TestBad(t *testing.T) {
 		"unknown policy":   {`ref_policy           = "latest-release"`, `ref_policy = "main"`},
 		"unknown key":      {"pids                 = 512", "pids = 512\nnetwork = 1"},
 		"missing key":      {"pids                 = 512", ""},
-		"line over total":  {"stdout_line_bytes    = 1_048_576", "stdout_line_bytes = 134217728"},
+		"line over total":  {"stdout_line_bytes    = 16_777_216", "stdout_line_bytes = 134217728"},
 		"same fallback":    {`ref_policy           = "latest-release"`, `ref_policy = "default-branch-head"`},
 	} {
 		if !strings.Contains(good, edit[0]) {
