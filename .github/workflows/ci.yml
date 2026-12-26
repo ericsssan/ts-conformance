@@ -73,8 +73,6 @@ jobs:
   tsgo-selfcheck:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,12 +91,18 @@ jobs:
           go build -o "$RUNNER_TEMP/dumper/span-roundtrip" ./harness/cmd/span-roundtrip
           go build -o "$RUNNER_TEMP/dumper/harness" ./harness/cmd/harness
       - name: fetch the pin
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
         run: |
           mkdir -m 700 "$TS_CONFORMANCE_CACHE"
           "$RUNNER_TEMP/dumper/harness" fetch
       - name: round trip
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
         run: sh tools/span-dumper/audit.sh "$RUNNER_TEMP/dumper"
       - name: self-check through the protocol
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
         run: |
           docker pull "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/tsgo/adapter.toml)"
           "$RUNNER_TEMP/dumper/harness" run --adapter tsgo --build "$RUNNER_TEMP/dumper/adapter" \
