@@ -6,14 +6,116 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/core"
+	"github.com/microsoft/typescript-go/internal/parser"
 	"github.com/microsoft/typescript-go/internal/testutil/harnessutil"
+	"github.com/microsoft/typescript-go/internal/tsoptions"
+	"github.com/microsoft/typescript-go/internal/tsoptions/tsoptionstest"
+	"github.com/microsoft/typescript-go/internal/tspath"
 )
 
 var spanOutput = flag.String("span-output", "", "path to write span JSONL")
 var spanReference = regexp.MustCompile(`reference\spath`)
+
+// caseInput is what both entry points are told about one test variant.
+type caseInput struct {
+	Options          map[string]string
+	Symlinks         map[string]string
+	CurrentDirectory string
+	Files            []*harnessutil.TestFile
+}
+
+// compileCase compiles one variant as the runner's newCompilerTest does and
+// returns the files the type baseline covers, in the baseline's order. It can
+// end t with Fatal or Skip.
+func compileCase(t *testing.T, c caseInput) (*harnessutil.CompilationResult, []*harnessutil.TestFile) {
+	units := c.Files
+	var tsConfig *tsoptions.ParsedCommandLine
+	for i, f := range units {
+		if harnessutil.GetConfigNameFromFileName(f.UnitName) == "" {
+			continue
+		}
+		// makeUnitsFromTest: the first project config is parsed, removed
+		// from the units and decides the root files.
+		all := make(map[string]string, len(units))
+		for _, u := range units {
+			all[u.UnitName] = u.Content
+		}
+		host := tsoptionstest.NewVFSParseConfigHost(all, c.CurrentDirectory, true)
+		tsConfig = tsoptions.ParseJsonSourceFileConfigFileContent(
+			&tsoptions.TsConfigSourceFile{SourceFile: parser.ParseSourceFile(ast.SourceFileParseOptions{
+				FileName: f.UnitName,
+				Path:     tspath.ToPath(f.UnitName, host.GetCurrentDirectory(), host.Vfs.UseCaseSensitiveFileNames()),
+			}, f.Content, core.ScriptKindJSON)},
+			host, tspath.GetDirectoryPath(f.UnitName), nil, nil, f.UnitName, nil, nil, nil)
+		units = append(units[:i:i], units[i+1:]...)
+		break
+	}
+	if len(units) == 0 {
+		t.Fatal("no files besides the project config")
+	}
+	var roots, others []*harnessutil.TestFile
+	last := units[len(units)-1]
+	switch {
+	case tsConfig != nil:
+		for _, u := range units {
+			if slices.Contains(tsConfig.ParsedConfig.FileNames, u.UnitName) {
+				roots = append(roots, u)
+			} else {
+				others = append(others, u)
+			}
+		}
+	case c.Options["noimplicitreferences"] != "" ||
+		strings.Contains(last.Content, "require(") || spanReference.MatchString(last.Content):
+		roots, others = units[len(units)-1:], units[:len(units)-1]
+	default:
+		roots = units
+	}
+	result := harnessutil.CompileFiles(t, roots, others, c.Options, tsConfig, c.CurrentDirectory, c.Symlinks)
+	return result, append(roots[:len(roots):len(roots)], others...)
+}
+
+// spanFact is one entry of the type baseline walker. Start and End are nil for
+// the empty entries of parser error recovery.
+type spanFact struct {
+	Start, End *int
+	Line       int // one-based
+	Kind, Text string
+	Type       string
+}
+
+// walkTypes runs the type baseline walker over files, calling section before
+// the entries of each file the program has. The program's text for a file can
+// differ from the supplied text (a repeated file name, or a deduplicated
+// package), and spans would then point into other text: differs decides
+// whether that ends the walk or only leaves the file out.
+func walkTypes(t *testing.T, result *harnessutil.CompilationResult, files []*harnessutil.TestFile,
+	differs func(file string), section func(file string), entry func(file string, f spanFact)) {
+	walker := newTypeWriterWalker(result.Program, len(result.Diagnostics) > 0)
+	for _, f := range files {
+		source := result.Program.GetSourceFile(f.UnitName)
+		if source == nil {
+			continue
+		}
+		if source.Text() != f.Content {
+			differs(f.UnitName)
+			continue
+		}
+		section(f.UnitName)
+		for _, e := range walker.getTypes(f.UnitName) {
+			fact := spanFact{Line: e.line + 1, Kind: strings.TrimPrefix(e.kind.String(), "Kind"), Text: e.sourceText, Type: e.typ}
+			if e.sourceText != "" {
+				fact.Start, fact.End = &e.start, &e.end
+			}
+			entry(f.UnitName, fact)
+		}
+	}
+}
 
 // TestDumpSpans is the entry point of the standalone go test -c binary.
 // CompileFiles requires a real testing.T for option parsing and compilation.
@@ -39,18 +141,11 @@ func TestDumpSpans(t *testing.T) {
 	if req.Test == "" || len(req.Files) == 0 || req.CurrentDirectory == "" {
 		t.Fatal("test, current directory and files are required")
 	}
-	files := make([]*harnessutil.TestFile, 0, len(req.Files))
+	c := caseInput{Options: req.Options, Symlinks: req.Symlinks, CurrentDirectory: req.CurrentDirectory}
 	for _, f := range req.Files {
-		files = append(files, &harnessutil.TestFile{UnitName: f.Name, Content: f.Text})
+		c.Files = append(c.Files, &harnessutil.TestFile{UnitName: f.Name, Content: f.Text})
 	}
-	roots := files
-	var others []*harnessutil.TestFile
-	last := files[len(files)-1]
-	if req.Options["noimplicitreferences"] != "" ||
-		strings.Contains(last.Content, "require(") || spanReference.MatchString(last.Content) {
-		roots, others = files[len(files)-1:], files[:len(files)-1]
-	}
-	result := harnessutil.CompileFiles(t, roots, others, req.Options, nil, req.CurrentDirectory, req.Symlinks)
+	result, files := compileCase(t, c)
 	if result.HarnessOptions.NoTypesAndSymbols {
 		t.Skip("noTypesAndSymbols")
 	}
@@ -64,43 +159,30 @@ func TestDumpSpans(t *testing.T) {
 		}
 	}()
 	enc := json.NewEncoder(out)
-	walker := newTypeWriterWalker(result.Program, len(result.Diagnostics) > 0)
-	for _, f := range append(roots[:len(roots):len(roots)], others...) {
-		source := result.Program.GetSourceFile(f.UnitName)
-		if source == nil {
-			continue
+	write := func(v any) {
+		if err := enc.Encode(v); err != nil {
+			t.Fatal(err)
 		}
-		if source.Text() != f.Content {
-			t.Fatalf("compiled text differs from supplied text for %s", f.UnitName)
-		}
+	}
+	walkTypes(t, result, files, func(file string) {
+		t.Fatalf("compiled text differs from supplied text for %s", file)
+	}, func(file string) {
 		// Emit a section even when the source file has no typed nodes.
-		if err := enc.Encode(struct {
+		write(struct {
 			Test    string `json:"test"`
 			File    string `json:"file"`
 			Section bool   `json:"section"`
-		}{req.Test, f.UnitName, true}); err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range walker.getTypes(f.UnitName) {
-			var start, end *int
-			if entry.sourceText != "" {
-				start, end = &entry.start, &entry.end
-			}
-			if err := enc.Encode(struct {
-				Test  string `json:"test"`
-				File  string `json:"file"`
-				Start *int   `json:"start,omitempty"`
-				End   *int   `json:"end,omitempty"`
-				Line  int    `json:"line"`
-				Kind  string `json:"kind"`
-				Text  string `json:"text"`
-				Type  string `json:"type"`
-			}{
-				req.Test, f.UnitName, start, end, entry.line + 1,
-				strings.TrimPrefix(entry.kind.String(), "Kind"), entry.sourceText, entry.typ,
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+		}{req.Test, file, true})
+	}, func(file string, f spanFact) {
+		write(struct {
+			Test  string `json:"test"`
+			File  string `json:"file"`
+			Start *int   `json:"start,omitempty"`
+			End   *int   `json:"end,omitempty"`
+			Line  int    `json:"line"`
+			Kind  string `json:"kind"`
+			Text  string `json:"text"`
+			Type  string `json:"type"`
+		}{req.Test, file, f.Start, f.End, f.Line, f.Kind, f.Text, f.Type})
+	})
 }

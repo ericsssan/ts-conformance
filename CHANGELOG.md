@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add the tsgo self-check through the protocol (`harness run --adapter tsgo`), run by CI. At the TypeScript 7.0.2 pin it gives no answer that differs from the reference and leaves unanswered only the 6 entries of the one test the harness does not send; 678 unanchored entries are never sent (#2).
+- `// @link` directives are sent as symlinks. Reference parser version 5 uses dumper offsets for 12 more entries. Both reference archive hashes change (#2).
+- `stdout_line_bytes` is 16 MiB (was 1 MiB): a reply is one line, and the reference replies of five tests are longer than 1 MiB (#2).
+- The span audit covers cases with embedded project configs, `tests/lib` fixtures and `@link` (#2).
 - A reference build without `--filter` fails if a listed span correction matches no record (#34).
 - Reference parser version 4 uses verified dumper offsets for 1,696 ambiguous entries, which stay flagged ambiguous. Both reference archive hashes change (#31).
 - Reference parser version 3 uses verified dumper offsets for 23 reference spans. Both reference archive hashes change (#31).

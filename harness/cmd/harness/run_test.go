@@ -246,3 +246,25 @@ func TestBaselinesRepeatedSuper(t *testing.T) {
 		})
 	}
 }
+
+func TestProtocolSelfCheckFailures(t *testing.T) {
+	lim := lock.SelfCheckLimits{MaxDeclined: 2}
+	for _, tc := range []struct {
+		name    string
+		counts  score.Counts
+		partial bool
+		want    int
+	}{
+		{"all answered", score.Counts{N: 10, Covered: 9, Exact: 9}, false, 0},
+		{"at the allowance", score.Counts{N: 10, Covered: 7, Exact: 7}, false, 0},
+		{"over the allowance", score.Counts{N: 10, Covered: 6, Exact: 6}, false, 1},
+		{"filtered run", score.Counts{N: 10, Covered: 6, Exact: 6}, true, 0},
+		{"one differing answer", score.Counts{N: 10, Covered: 9, Exact: 8, Normalised: 9}, false, 1},
+		{"no answers", score.Counts{N: 10}, true, 1},
+	} {
+		got := protocolSelfCheckFailures(score.Summary{All: tc.counts}, 1, lim, tc.partial)
+		if len(got) != tc.want {
+			t.Errorf("%s: failures %q, want %d", tc.name, got, tc.want)
+		}
+	}
+}

@@ -7,7 +7,7 @@ timeout_seconds      = 30
 memory_bytes         = 4_294_967_296   # 4 GiB (cgroup memory.max, swap the same)
 disk_bytes           = 1_073_741_824   # 1 GiB tmpfs working directory
 stdout_bytes         = 67_108_864      # 64 MiB per test
-stdout_line_bytes    = 1_048_576       # 1 MiB per JSON line
+stdout_line_bytes    = 16_777_216      # 16 MiB per JSON line (one reply per test)
 stderr_bytes         = 1_048_576       # 1 MiB per test; the rest is dropped
 pids                 = 512             # --pids-limit
 # A run stops after this many tests in a row end with the adapter killed

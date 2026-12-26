@@ -65,3 +65,45 @@ jobs:
         env:
           TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
         run: '"$RUNNER_TEMP/harness" archive --check'
+
+  # The tsgo reference row (DESIGN.md 4.4): builds the dumper inside the pinned
+  # compiler, checks its round trip to the committed baselines (2.2), then runs
+  # it over the protocol in the container sandbox. It fails on any answer that
+  # differs from the reference.
+  tsgo-selfcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The pinned compiler needs a newer Go than the harness.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: build the dumper
+        run: |
+          mkdir -p "$RUNNER_TEMP/dumper/adapter/bin"
+          sh tools/span-dumper/build.sh fetch "$RUNNER_TEMP/dumper"
+          sh tools/span-dumper/build.sh build "$RUNNER_TEMP/dumper"
+          cp "$RUNNER_TEMP/dumper/span-dumper" "$RUNNER_TEMP/dumper/adapter/bin/tsgo-adapter"
+          go build -o "$RUNNER_TEMP/dumper/span-roundtrip" ./harness/cmd/span-roundtrip
+          go build -o "$RUNNER_TEMP/dumper/harness" ./harness/cmd/harness
+      - name: fetch the pin
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+        run: |
+          mkdir -m 700 "$TS_CONFORMANCE_CACHE"
+          "$RUNNER_TEMP/dumper/harness" fetch
+      - name: round trip
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+        run: sh tools/span-dumper/audit.sh "$RUNNER_TEMP/dumper"
+      - name: self-check through the protocol
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+        run: |
+          docker pull "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/tsgo/adapter.toml)"
+          "$RUNNER_TEMP/dumper/harness" run --adapter tsgo --build "$RUNNER_TEMP/dumper/adapter" \
+            --sandbox container --runtime docker --out "$RUNNER_TEMP/tsgo"

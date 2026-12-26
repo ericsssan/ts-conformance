@@ -1,0 +1,146 @@
+package tsbaseline
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"runtime/debug"
+	"testing"
+
+	"github.com/microsoft/typescript-go/internal/testutil/harnessutil"
+	"github.com/microsoft/typescript-go/internal/tspath"
+)
+
+var protocol = flag.Bool("protocol", false, "answer ts-conformance protocol requests on stdin")
+
+// cacheRequests is how many requests share one parse cache, mostly of the
+// lib files.
+const cacheRequests = 500
+
+// The protocol of ts-conformance DESIGN.md 3.2.
+type protocolRequest struct {
+	Test     string            `json:"test"`
+	Options  map[string]string `json:"options"`
+	Symlinks map[string]string `json:"symlinks"`
+	Files    []struct {
+		Name string `json:"name"`
+		Text string `json:"text"`
+		Lib  bool   `json:"lib"`
+	} `json:"files"`
+	Queries []struct {
+		ID    string `json:"id"`
+		File  string `json:"file"`
+		Start int    `json:"start"`
+		End   int    `json:"end"`
+		Line  int    `json:"line"`
+		Text  string `json:"text"`
+	} `json:"queries"`
+}
+
+type protocolResult struct {
+	ID     string  `json:"id"`
+	Type   *string `json:"type"`
+	Reason string  `json:"reason,omitempty"`
+}
+
+type protocolReply struct {
+	Test    string           `json:"test"`
+	Status  string           `json:"status"`
+	Results []protocolResult `json:"results"`
+}
+
+type spanID struct {
+	file       string
+	start, end int
+}
+
+// TestProtocol is the tsgo reference row (DESIGN.md 4.4): it compiles each
+// requested variant and answers each query with the type the baseline walker
+// gives the node with exactly the query's span.
+func TestProtocol(t *testing.T) {
+	if !*protocol {
+		t.Skip("specify -protocol to serve requests on stdin")
+	}
+	// Only replies may reach the harness; anything the compiler or the
+	// testing package prints from here on goes to stderr.
+	out := json.NewEncoder(os.Stdout)
+	out.SetEscapeHTML(false)
+	os.Stdout = os.Stderr
+	// A soft limit at half of harness.toml's memory_bytes: the collector
+	// works harder before the harness's cap is reached.
+	debug.SetMemoryLimit(2 << 30)
+	in := bufio.NewReader(os.Stdin)
+	for served := 1; ; served++ {
+		// The harness caps the adapter's memory (harness.toml); the parse
+		// cache would grow with every test.
+		if served%cacheRequests == 0 {
+			harnessutil.ResetSourceFileCache()
+		}
+		line, err := in.ReadBytes('\n')
+		if errors.Is(err, io.EOF) && len(line) == 0 {
+			return
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+		var req protocolRequest
+		if err := json.Unmarshal(line, &req); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.Encode(answerRequest(t, &req)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// answerRequest compiles in a subtest, so a Fatal or Skip from the runner's
+// helpers ends this request only. A panic ends the process, which the harness
+// scores as a crash before it restarts the adapter.
+func answerRequest(t *testing.T, req *protocolRequest) protocolReply {
+	rep := protocolReply{Test: req.Test, Status: "crash", Results: []protocolResult{}}
+	t.Run("request", func(t *testing.T) {
+		defer func() {
+			if t.Skipped() {
+				rep.Status = "unsupported-options"
+			}
+		}()
+		cwd := tspath.GetNormalizedAbsolutePath(req.Options["currentdirectory"], "/.src")
+		c := caseInput{Options: req.Options, Symlinks: req.Symlinks, CurrentDirectory: cwd}
+		for _, f := range req.Files {
+			if !f.Lib { // the pinned lib files are embedded
+				c.Files = append(c.Files, &harnessutil.TestFile{UnitName: f.Name, Content: f.Text})
+			}
+		}
+		if len(c.Files) == 0 {
+			fmt.Fprintln(os.Stderr, req.Test+": no files")
+			return
+		}
+		result, files := compileCase(t, c)
+		types := map[spanID][]string{}
+		walkTypes(t, result, files, func(string) {}, func(string) {}, func(file string, f spanFact) {
+			if f.Start != nil {
+				k := spanID{file, *f.Start, *f.End}
+				// The baseline writer removes the test path prefixes from
+				// everything it prints, types included.
+				types[k] = append(types[k], removeTestPathPrefixes(f.Type, false))
+			}
+		})
+		rep.Status = "ok"
+		// Queries are in baseline order: entries with one span take the
+		// walker's facts in turn.
+		for _, q := range req.Queries {
+			k := spanID{q.File, q.Start, q.End}
+			if ts := types[k]; len(ts) > 0 {
+				rep.Results = append(rep.Results, protocolResult{ID: q.ID, Type: &ts[0]})
+				types[k] = ts[1:]
+			} else {
+				rep.Results = append(rep.Results, protocolResult{ID: q.ID, Reason: "no-node"})
+			}
+		}
+	})
+	return rep
+}

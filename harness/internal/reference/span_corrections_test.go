@@ -1,6 +1,7 @@
 package reference
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,23 @@ func TestSpanCorrectionsPin(t *testing.T) {
 	}
 	if l.Commit != spanCorrectionCommit {
 		t.Fatalf("span corrections verified at %s, corpus pins %s; recheck the corrections before moving the pin", spanCorrectionCommit, l.Commit)
+	}
+}
+
+// The dumper is built from the same commits the corpus is pinned to.
+func TestDumperPins(t *testing.T) {
+	l, err := lock.Load("../../../corpus.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("../../../tools/span-dumper/build.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"\npin=" + l.Commit + "\n", "\nlib_pin=" + l.SubmoduleCommit + "\n"} {
+		if !strings.Contains(string(b), line) {
+			t.Errorf("build.sh lacks %q", strings.TrimSpace(line))
+		}
 	}
 }
 

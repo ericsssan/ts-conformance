@@ -58,24 +58,19 @@ func TestCompareAuditsByteMatchingDump(t *testing.T) {
 	}
 }
 
-func TestRunBatchSeedSkipCount(t *testing.T) {
-	link := [2]string{"compiler", "declarationEmitReexportedSymlinkReference.types"}
-	match := [2]string{"compiler", "a.types"}
+func TestRunBatchSeedRefusesSkips(t *testing.T) {
+	batch := [][2]string{{"compiler", "a.types"}, {"compiler", "b.types"}}
 	for _, tc := range []struct {
 		name    string
-		batch   [][2]string
 		reasons []string
 		want    int
 	}{
-		{"one skip and one match", [][2]string{link, match}, []string{linkSkip, ""}, 0},
-		{"no skip", [][2]string{match}, []string{""}, 1},
-		{"two skips", [][2]string{link, link, match}, []string{linkSkip, linkSkip, ""}, 1},
-		{"wrong skip with correct count", [][2]string{link, match}, []string{linkSkip, linkSkip}, 1},
-		{"only skip", [][2]string{link}, []string{linkSkip}, 1},
+		{"all matched", []string{"", ""}, 0},
+		{"one skipped", []string{"invalid UTF-8 after case decoding", ""}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reasons := tc.reasons
-			got := runBatch("seed", 0, tc.batch, func(_ string, _ [2]string, _ *spanCounts) (string, error) {
+			got := runBatch("seed", 0, batch, func(_ string, _ [2]string, _ *spanCounts) (string, error) {
 				reason := reasons[0]
 				reasons = reasons[1:]
 				return reason, nil

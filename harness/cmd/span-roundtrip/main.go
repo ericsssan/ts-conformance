@@ -31,6 +31,9 @@ var seed = [][2]string{
 	{"compiler", "declarationEmitReexportedSymlinkReference.types"},
 	{"compiler", "forLoopEndingMultilineComments.types"},
 	{"conformance", "conditionalTypes1.types"},
+	// An embedded project config, and a tests/lib declaration file.
+	{"conformance", "typesVersions.multiFile.types"},
+	{"compiler", "jsxChildrenWrongType.types"},
 }
 
 type request struct {
@@ -108,9 +111,6 @@ func runBatch(suite string, offset int, batch [][2]string, compareCase func(stri
 	for _, item := range batch {
 		test := item[0] + "/" + strings.TrimSuffix(item[1], ".types")
 		reason, err := compareCase(test, item, &spans)
-		if suite == "seed" && err == nil {
-			err = checkSeedSkip(test, reason)
-		}
 		switch {
 		case err != nil:
 			mismatched++
@@ -125,8 +125,8 @@ func runBatch(suite string, offset int, batch [][2]string, compareCase func(stri
 	fmt.Printf("%s offset=%d checked=%d matched=%d mismatched=%d skipped=%d\n",
 		suite, offset, len(batch), matched, mismatched, skipped)
 	fmt.Printf("spans compared=%d ambiguous=%d unanchored=%d\n", spans.compared, spans.ambiguous, spans.unanchored)
-	if suite == "seed" && skipped != 1 {
-		return fail(fmt.Errorf("seed skipped %d cases, expected exactly one", skipped))
+	if suite == "seed" && skipped != 0 {
+		return fail(fmt.Errorf("seed skipped %d cases, expected none", skipped))
 	}
 	if mismatched > 0 || matched == 0 {
 		return 1
@@ -138,19 +138,6 @@ func fail(err error) int {
 	fmt.Fprintln(os.Stderr, err)
 	return 1
 }
-
-func checkSeedSkip(test, reason string) error {
-	expected := ""
-	if test == "compiler/declarationEmitReexportedSymlinkReference" {
-		expected = linkSkip
-	}
-	if reason != expected {
-		return fmt.Errorf("seed skip reason %q, expected %q", reason, expected)
-	}
-	return nil
-}
-
-const linkSkip = "link directive is not supported"
 
 func compare(dumper, scratch, test, baselinePath string, root *os.Root, spans *spanCounts) (string, error) {
 	want, err := os.ReadFile(baselinePath)
@@ -171,8 +158,7 @@ func compare(dumper, scratch, test, baselinePath string, root *os.Root, spans *s
 	}
 	source := testcase.Decode(src)
 	tc := testcase.Split(source, header)
-	settings := testcase.Settings(source)
-	opts, ok := testcase.VariantOptions(settings, path.Base(test))
+	opts, ok := testcase.VariantOptions(testcase.Settings(source), path.Base(test))
 	switch {
 	case !ok:
 		return "", fmt.Errorf("variant option differs from case directives")
@@ -180,20 +166,9 @@ func compare(dumper, scratch, test, baselinePath string, root *os.Root, spans *s
 		return "invalid UTF-8 after case decoding", nil
 	case tc.InvalidPath != "":
 		return "invalid virtual path: " + tc.InvalidPath, nil
-	case opts["libfiles"] != "":
-		return "requires upstream tests/lib fixtures", nil
-	case settings["link"] != "":
-		return linkSkip, nil
 	}
 	req := request{Test: test, CurrentDirectory: tc.CurrentDirectory, Options: opts, Symlinks: tc.Symlinks}
 	for _, unit := range tc.Units {
-		switch strings.ToLower(path.Base(unit.Name)) {
-		case "tsconfig.json", "jsconfig.json":
-			return "embedded project config is not supported", nil
-		}
-		if strings.Contains(unit.Content, "/.lib/") {
-			return "requires upstream tests/lib fixtures", nil
-		}
 		req.Files = append(req.Files, struct{ Name, Text string }{unit.Path, unit.Content})
 	}
 	b, err := json.Marshal(req)

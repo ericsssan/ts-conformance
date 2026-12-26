@@ -102,3 +102,16 @@ func TestSymlinksAndBadPaths(t *testing.T) {
 		t.Error("dots inside a segment refused")
 	}
 }
+
+func TestLinkDirective(t *testing.T) {
+	tc := Split("// @filename: /a/pkg/i.ts\nx;\n// @link: /a/pkg -> node_modules/pkg\n", "t.ts")
+	if len(tc.Symlinks) != 1 || tc.Symlinks["/.src/node_modules/pkg"] != "/a/pkg" || tc.InvalidPath != "" {
+		t.Errorf("symlinks %v invalid %q", tc.Symlinks, tc.InvalidPath)
+	}
+	if tc.Units[0].Content != "x;\n" {
+		t.Errorf("content %q", tc.Units[0].Content)
+	}
+	if bad := Split("x;\n// @link: /a -> ../b\n", "t.ts"); bad.InvalidPath != "../b" {
+		t.Errorf("invalid path %q", bad.InvalidPath)
+	}
+}

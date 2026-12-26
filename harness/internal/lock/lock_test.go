@@ -7,7 +7,7 @@ import (
 
 const sha = "0123456789abcdef0123456789abcdef01234567"
 
-const limits = "\nselfcheck_commit = \"" + sha + "\"\nselfcheck_max_unanchored = 1\nselfcheck_max_misaligned = 0\n"
+const limits = "\nselfcheck_commit = \"" + sha + "\"\nselfcheck_max_unanchored = 1\nselfcheck_max_misaligned = 0\nselfcheck_max_declined = 0\n"
 
 func TestParseRepoLock(t *testing.T) {
 	l, err := Load("../../../corpus.lock")

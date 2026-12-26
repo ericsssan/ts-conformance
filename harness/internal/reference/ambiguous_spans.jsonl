@@ -513,6 +513,8 @@
 {"id":"compiler/iterableTReturnTNext(strictbuiltiniteratorreturn=true)#iterableTReturnTNext.ts#86","text":"this","old":[2171,2175],"new":[2185,2189]}
 {"id":"compiler/jsxChildrenGenericContextualTypes#jsxChildrenGenericContextualTypes.tsx#77","text":"\"x\"","old":[732,735],"new":[752,755]}
 {"id":"compiler/jsxChildrenGenericContextualTypes#jsxChildrenGenericContextualTypes.tsx#83","text":"\"x\"","old":[785,788],"new":[796,799]}
+{"id":"compiler/jsxElementType#jsxElementType.tsx#153","text":"a","old":[2862,2863],"new":[2871,2872]}
+{"id":"compiler/jsxFragmentFactoryNoUnusedLocals#jsxFragmentFactoryNoUnusedLocals.tsx#27","text":"button","old":[331,337],"new":[347,353]}
 {"id":"compiler/jsxNamespacePrefixInName#jsxNamespacePrefixInName.tsx#47","text":">","old":[334,335],"new":[347,348]}
 {"id":"compiler/jsxNamespacePrefixInName#jsxNamespacePrefixInName.tsx#60","text":">","old":[401,402],"new":[414,415]}
 {"id":"compiler/jsxNamespacePrefixInName#jsxNamespacePrefixInName.tsx#72","text":">","old":[453,454],"new":[474,475]}
@@ -834,6 +836,9 @@
 {"id":"compiler/reachabilityChecksNoCrash1#reachabilityChecksNoCrash1.ts#13","text":"T","old":[70,71],"new":[83,84]}
 {"id":"compiler/reachabilityChecksNoCrash1#reachabilityChecksNoCrash1.ts#5","text":"T","old":[37,38],"new":[70,71]}
 {"id":"compiler/reachabilityChecksNoCrash1#reachabilityChecksNoCrash1.ts#6","text":">","old":[38,39],"new":[71,72]}
+{"id":"compiler/reactTagNameComponentWithPropsNoOOM#reactTagNameComponentWithPropsNoOOM.tsx#6","text":"{}","old":[152,154],"new":[157,159]}
+{"id":"compiler/reactTagNameComponentWithPropsNoOOM#reactTagNameComponentWithPropsNoOOM.tsx#8","text":"[]","old":[180,182],"new":[185,187]}
+{"id":"compiler/reactTagNameComponentWithPropsNoOOM2#reactTagNameComponentWithPropsNoOOM2.tsx#9","text":"[]","old":[211,213],"new":[216,218]}
 {"id":"compiler/readonlyTupleAndArrayElaboration#readonlyTupleAndArrayElaboration.ts#100","text":"[1]","old":[1116,1119],"new":[1122,1125]}
 {"id":"compiler/readonlyTupleAndArrayElaboration#readonlyTupleAndArrayElaboration.ts#101","text":"1","old":[1117,1118],"new":[1123,1124]}
 {"id":"compiler/readonlyTupleAndArrayElaboration#readonlyTupleAndArrayElaboration.ts#45","text":"[1]","old":[487,490],"new":[493,496]}
@@ -1015,6 +1020,7 @@
 {"id":"conformance/castingTuple#castingTuple.ts#75","text":"C","old":[851,852],"new":[881,882]}
 {"id":"conformance/castingTuple#castingTuple.ts#78","text":"D","old":[871,872],"new":[897,898]}
 {"id":"conformance/checkJsdocSatisfiesTag3#/a.js#9","text":"f","old":[291,292],"new":[319,320]}
+{"id":"conformance/checkJsxChildrenProperty2#file.tsx#52","text":"name","old":[596,600],"new":[602,606]}
 {"id":"conformance/checkJsxNamespaceNamesQuestionableForms#checkJsxNamespaceNamesQuestionableForms.tsx#15","text":"x>","old":[175,177],"new":[183,185]}
 {"id":"conformance/classStaticBlock11(target=es2015)#classStaticBlock11.ts#8","text":"x","old":[66,67],"new":[70,71]}
 {"id":"conformance/classStaticBlock11(target=es2022)#classStaticBlock11.ts#8","text":"x","old":[66,67],"new":[70,71]}
@@ -1673,6 +1679,10 @@
 {"id":"conformance/typeParameterAsBaseType#typeParameterAsBaseType.ts#1","text":"T","old":[81,82],"new":[92,93]}
 {"id":"conformance/typeParameterAsBaseType#typeParameterAsBaseType.ts#3","text":"U","old":[110,111],"new":[121,122]}
 {"id":"conformance/typeParameterConstModifiers#typeParameterConstModifiers.ts#138","text":"b","old":[828,829],"new":[840,841]}
+{"id":"conformance/typesVersions.ambientModules#main.ts#3","text":"a","old":[74,75],"new":[79,80]}
+{"id":"conformance/typesVersions.ambientModules#main.ts#5","text":"b","old":[99,100],"new":[104,105]}
+{"id":"conformance/typesVersions.multiFile#main.ts#3","text":"a","old":[74,75],"new":[79,80]}
+{"id":"conformance/typesVersions.multiFile#main.ts#5","text":"b","old":[99,100],"new":[104,105]}
 {"id":"conformance/unionAndIntersectionInference1#unionAndIntersectionInference1.ts#95","text":"Promise","old":[1491,1498],"new":[1509,1516]}
 {"id":"conformance/uniqueSymbols#uniqueSymbols.ts#170","text":"readonlyCall","old":[3556,3568],"new":[3575,3587]}
 {"id":"conformance/uniqueSymbols#uniqueSymbols.ts#174","text":"readwriteCall","old":[3642,3655],"new":[3662,3675]}

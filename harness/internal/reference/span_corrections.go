@@ -24,6 +24,8 @@ var spanCorrections = map[string]spanCorrection{
 	"compiler/parseUnaryExpressionNoTypeAssertionInJsx4#index.tsx#4":  {"<number> x;const b = + <> x;const c = + <1234> x;", Span{31, 82}, Span{31, 83}},
 	"compiler/parseUnaryExpressionNoTypeAssertionInJsx4#index.tsx#6":  {"<> x;const c = + <1234> x;", Span{55, 82}, Span{55, 83}},
 	"compiler/superAccess2#superAccess2.ts#11":                        {"super", Span{145, 150}, Span{96, 101}},
+	"conformance/jsxCheckJsxNoTypeArgumentsAllowed#file.jsx#4":        {"<MyComp<Prop> a={10} b=\"hi\" />; // error, no type arguments in js", Span{127, 192}, Span{127, 193}},
+	"conformance/jsxCheckJsxNoTypeArgumentsAllowed#file.jsx#7":        {"<Prop> a={10} b=\"hi\" />; // error, no type arguments in js", Span{134, 192}, Span{134, 193}},
 	"conformance/jsxInvalidEsprimaTestSuite#28.tsx#0":                 {"<a b=}>;", Span{0, 8}, Span{0, 9}},
 	"conformance/jsxInvalidEsprimaTestSuite#29.tsx#0":                 {"<a b=<}>;", Span{0, 9}, Span{0, 10}},
 	"conformance/jsxInvalidEsprimaTestSuite#29.tsx#3":                 {"<}>;", Span{5, 9}, Span{5, 10}},

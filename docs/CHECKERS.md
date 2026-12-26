@@ -92,7 +92,7 @@ The [Tier 2 span dumper](../tools/span-dumper/README.md) builds inside the pinne
 
 ### tsgo self-check
 
-tsgo itself runs through the adapter protocol (as the tier 2 dumper, on the files and options the harness sends) and must give 100% on every metric. Anything less is a harness bug, and the weekly run fails. Before tier 2 exists, the self-check only compares parsed baselines with themselves and so tests the parser and scorer, not the protocol.
+tsgo itself runs through the adapter protocol (as the tier 2 dumper, on the files and options the harness sends) and must give no answer that differs and leave no more queries unanswered than `corpus.lock` allows (DESIGN.md 4.4). Anything else is a harness bug, and the weekly run fails. Before tier 2 exists, the self-check only compares parsed baselines with themselves and so tests the parser and scorer, not the protocol.
 
 ### tsrs (oxc-project/tsrs)
 

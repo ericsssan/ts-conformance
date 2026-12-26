@@ -1,0 +1,12 @@
+# The tsgo self-check (DESIGN.md 4.4): the pinned compiler answering the same
+# protocol as every checker. It is a reference row, not a checker.
+name        = "tsgo"
+repository  = "https://github.com/microsoft/TypeScript"
+kind        = "protocol"
+# {build} holds bin/tsgo-adapter, the Tier 2 span dumper test binary
+# (tools/span-dumper/README.md).
+run         = ["{build}/bin/tsgo-adapter", "-test.run=^TestProtocol$", "-protocol"]
+# The binary is static; the image only supplies a root file system.
+image       = "docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+lib         = "typescript"
+maintainers = ["@ericsssan"]
