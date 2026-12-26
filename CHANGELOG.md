@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the Ezno adapter (release 0.0.23, `harness run --adapter ezno`), built and tested in containers by `adapters/ezno/build.sh`, which CI runs (#2).
 - Add the tsgo self-check through the protocol (`harness run --adapter tsgo`), run by CI. At the TypeScript 7.0.2 pin it gives no answer that differs from the reference and leaves unanswered only the 6 entries of the one test the harness does not send; 678 unanchored entries are never sent (#2).
 - `// @link` directives are sent as symlinks. Reference parser version 5 uses dumper offsets for 12 more entries. Both reference archive hashes change (#2).
 - `stdout_line_bytes` is 16 MiB (was 1 MiB): a reply is one line, and the reference replies of five tests are longer than 1 MiB (#2).
