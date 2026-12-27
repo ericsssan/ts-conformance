@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `publish-check` accepts only a complete run of the pinned inputs: `summary.json` records `lock_sha256`, `config_sha256`, `adapter_sha256`, `inputs_sha256` and `answers_sha256` (the last two recomputed from what the run scored), which are checked against the checkout with the adapter's image, repository and kind. A field name in another letter case and repeated keys are refused. It takes `--lock`, `--config` and `--adapters`; CI runs it on the tsgo run (#15).
+- `summary.json` records `checker_version` (`version` in `adapter.toml`, the pin for tsgo, else `run --checker-version`), it is printed with the numbers, and `publish-check` refuses a summary without it (#3).
+- No `summary.json` is written once a SIGTERM or SIGINT has arrived, and a signal during a container's `kill` and `rm` waits for them (#15).
+- A `.types` file with a section repeated more often than the test case names that file is a parse error (#15).
+- Each suite output directory of a baselines tool is its own mount, so it cannot be moved (podman on macOS), and a tool that runs `chmod 000` on it no longer fails the run or leaves the temporary directory (#15).
 - `harness run` runs a baselines adapter in the container sandbox, with only the corpus's `tests/` directory and a fresh output directory mounted. The tsrs adapter is corrected to the flags and environment of a real `tsrs-test` build; `adapter.toml` gains `env` and `output_suffix`. The fetch also checks out `tests/lib` (#15).
 - `harness publish-check` refuses summaries marked `debug_only`, with an image not pinned by digest, not run in a container, partial or aborted (#15).
 - `summary.json` records `selfcheck_passed` and always has `partial` and `aborted`; `publish-check` refuses a failed harness self-check and a missing `debug_only`, `partial` or `aborted` (#15).

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
+	"github.com/ericsssan/ts-conformance/harness/internal/archive"
 	"github.com/ericsssan/ts-conformance/harness/internal/config"
 	"github.com/ericsssan/ts-conformance/harness/internal/corpus"
 	"github.com/ericsssan/ts-conformance/harness/internal/lock"
@@ -266,5 +267,42 @@ func TestProtocolSelfCheckFailures(t *testing.T) {
 		if len(got) != tc.want {
 			t.Errorf("%s: failures %q, want %d", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestRunArchiveHashes: what a run scores hashes to the same archives as the
+// reference built directly, and a run of less does not.
+func TestRunArchiveHashes(t *testing.T) {
+	lic := map[string][]byte{}
+	for _, n := range archive.LicenseFiles {
+		lic[n] = []byte("x")
+	}
+	sums := func(filter string, run bool) [2]string {
+		a, err := startArchives(archive.Pin{}, nil, lic, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := &reference.Outputs{Answers: a.ans, Inputs: a.in}
+		if run {
+			sink := &runSink{arch: a, self: newSelfScorer(nil), ans: &baselinesAnswerer{dir: t.TempDir()}, ad: &adapter.Adapter{},
+				sum: &RunSummary{Statuses: map[string]int{}}, sc: score.New(normalise.Normalise, normalise.Version)}
+			out = &reference.Outputs{Answers: sink, Inputs: sink}
+		}
+		c, err := reference.BuildSuite("compiler", "testdata/fixture/baselines", "testdata/fixture", out, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, ans, err := a.close(&Counts{Suites: []*reference.SuiteCounts{c}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return [2]string{in, ans}
+	}
+	whole, scored, part := sums("", false), sums("", true), sums("simple*", true)
+	if whole != scored {
+		t.Errorf("a run hashes to %v, the reference to %v", scored, whole)
+	}
+	if part[0] == whole[0] || part[1] == whole[1] {
+		t.Errorf("a partial run hashes like the whole one: %v %v", part, whole)
 	}
 }

@@ -8,6 +8,7 @@
 //	harness verify --inputs F --answers F check archives against corpus.lock
 //	harness run --adapter NAME --out DIR  run an adapter, score it, self-check
 //	harness publish-check SUMMARY.json... fail unless the results may be published
+//	                                      (--lock, --config, --adapters: the checkout they must match)
 package main
 
 import (
@@ -378,14 +379,6 @@ func cmdArchive(args []string) error {
 	if err != nil {
 		return err
 	}
-	libs, err := co.LibFiles()
-	if err != nil {
-		return err
-	}
-	lic, err := co.LicenseFiles()
-	if err != nil {
-		return err
-	}
 	if c.check && c.out != "" {
 		return errors.New("archive: --check writes nothing; drop --out")
 	}
@@ -396,49 +389,20 @@ func cmdArchive(args []string) error {
 		}
 		inPath, ansPath = filepath.Join(c.out, "inputs.tar.gz"), filepath.Join(c.out, "answers.tar.gz")
 	}
-	pin := pinOf(c.lock)
-	in, err := archive.Create(inPath, archive.KindInputs, pin, parserVersion)
+	a, err := newPinArchives(c.lock, co, inPath, ansPath)
 	if err != nil {
 		return err
 	}
-	ans, err := archive.Create(ansPath, archive.KindAnswers, pin, parserVersion)
+	counts, err := build(c, co, &reference.Outputs{Answers: a.ans, Inputs: a.in})
 	if err != nil {
-		in.Abort()
+		a.abort()
 		return err
 	}
-	for _, w := range []*archive.Writer{in, ans} {
-		for _, n := range archive.LicenseFiles {
-			if err == nil {
-				err = w.Put(n, lic[n])
-			}
-		}
-	}
-	var counts *Counts
-	if err == nil {
-		counts, err = build(c, co, &reference.Outputs{Answers: ans, Inputs: in})
-	}
-	if err == nil {
-		err = in.SetExtra("lib_files", libs)
-	}
-	if err == nil {
-		err = ans.SetExtra("counts", counts)
-	}
-	if err != nil {
-		in.Abort()
-		ans.Abort()
-		return err
-	}
-	inSum, err := in.Close()
-	if err != nil {
-		ans.Abort()
-		return err
-	}
-	inSize := in.Size()
-	ansSum, err := ans.Close()
+	inSum, ansSum, err := a.close(counts)
 	if err != nil {
 		return err
 	}
-	logf(fmt.Sprintf("tar bytes: inputs %d, answers %d", inSize, ans.Size()))
+	logf(fmt.Sprintf("tar bytes: inputs %d, answers %d", a.in.Size(), a.ans.Size()))
 	fmt.Printf("inputs_sha256     = %q\nanswers_sha256    = %q\n", inSum, ansSum)
 	if inSum != c.lock.InputsSHA256 || ansSum != c.lock.AnswersSHA256 {
 		if c.check {
@@ -474,4 +438,76 @@ func cmdVerify(args []string) error {
 		fmt.Printf("%s: %s archive ok, sha256 %s, %d files\n", a.path, a.kind, got.SHA256, len(got.Files))
 	}
 	return nil
+}
+
+// pinArchives are the two reference archives of a pin while they are built.
+type pinArchives struct {
+	in, ans *archive.Writer
+	libs    []corpus.LibFile
+}
+
+// newPinArchives starts both archives; with empty paths they are only hashed.
+func newPinArchives(l *lock.Lock, co *corpus.Corpus, inPath, ansPath string) (*pinArchives, error) {
+	libs, err := co.LibFiles()
+	if err != nil {
+		return nil, err
+	}
+	lic, err := co.LicenseFiles()
+	if err != nil {
+		return nil, err
+	}
+	return startArchives(pinOf(l), libs, lic, inPath, ansPath)
+}
+
+func startArchives(pin archive.Pin, libs []corpus.LibFile, lic map[string][]byte, inPath, ansPath string) (*pinArchives, error) {
+	in, err := archive.Create(inPath, archive.KindInputs, pin, parserVersion)
+	if err != nil {
+		return nil, err
+	}
+	ans, err := archive.Create(ansPath, archive.KindAnswers, pin, parserVersion)
+	if err != nil {
+		in.Abort()
+		return nil, err
+	}
+	a := &pinArchives{in: in, ans: ans, libs: libs}
+	for _, w := range []*archive.Writer{in, ans} {
+		for _, n := range archive.LicenseFiles {
+			if err := w.Put(n, lic[n]); err != nil {
+				a.abort()
+				return nil, err
+			}
+		}
+	}
+	return a, nil
+}
+
+// put adds one file of the reference to the archive that holds it.
+func (a *pinArchives) put(name string, data []byte) error {
+	if strings.HasPrefix(name, "types/") {
+		return a.ans.Put(name, data)
+	}
+	return a.in.Put(name, data)
+}
+
+func (a *pinArchives) abort() {
+	a.in.Abort()
+	a.ans.Abort()
+}
+
+// close finishes both archives and returns their sha256.
+func (a *pinArchives) close(counts *Counts) (inSum, ansSum string, err error) {
+	if err = a.in.SetExtra("lib_files", a.libs); err == nil {
+		err = a.ans.SetExtra("counts", counts)
+	}
+	if err == nil {
+		inSum, err = a.in.Close()
+	}
+	if err == nil {
+		ansSum, err = a.ans.Close()
+	}
+	if err != nil {
+		a.abort()
+		return "", "", err
+	}
+	return inSum, ansSum, nil
 }
