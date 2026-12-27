@@ -206,8 +206,9 @@ This applies equally to ez-checker's adapter.
 
 - Every adapter gets the same inputs, the same options, the same limits, the same ref policy and the same scoring (exceptions only at a checker's own maintainers' request, 3.1).
 - Adapters may only translate. They may not rewrite a checker's type output toward tsgo's beyond what the shared normaliser (4.2) does for everyone. A printer that maps a checker's internal representation to TypeScript syntax is allowed when the checker has no printer of its own; its rules are listed in the adapter README.
-- Checker maintainers are invited to review or write their adapter, and listed in `adapter.toml` when they do. Maintainers can ask for their checker to be removed.
+- Third-party checkers are included without inviting their maintainers first. Maintainers are welcome to review or write their adapter at any time, and are listed in `adapter.toml` when they do. Maintainers and users can criticise, correct or ask for changes through an issue or pull request, and maintainers can ask for their checker to be removed.
 - A checker that pins a different TypeScript version than ts-conformance is still scored against ts-conformance's pin; the site shows both versions next to the result.
+- A result is not published until the checker version it measured (release tag or commit) is recorded with it.
 
 ## 4. Metrics
 
@@ -408,6 +409,8 @@ default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; form-
 
 `style-src` and `img-src` allow only the site's own stylesheet and images; charts are inline SVG generated at build time. (`frame-ancestors` cannot be set from a `<meta>` tag; GitHub Pages does not allow custom headers.)
 
+Every page, and the notes of every weekly release, starts with the [Disclaimer section of the README](../README.md#disclaimer), in full and above any result.
+
 Pages:
 
 - **Overview.** One row per checker, sorted alphabetically (not by score): coverage, exact, normalised, precision with declined count, the checker's own stated scope in one line, checker version and the release date of that version (or the commit date when tracked at HEAD), and a link to its adapter README. Reference rows (tsgo self-check, tsc 6, constant `any`) in a separate table above.
@@ -417,9 +420,9 @@ Pages:
 
 ## 7. Adding a checker
 
-Open an issue with the checker's repository, how to get a type per expression from it, and whether its maintainers agree. The adapter is merged when it builds in CI, passes the reduced corpus without harness errors, and its README states what the checker does not aim to do.
+Open an issue with the checker's repository and how to get a type per expression from it. The adapter is merged when it builds in CI, passes the reduced corpus without harness errors, and its README states what the checker does not aim to do.
 
-Maintainer review is asked for and recorded, not required: a public checker can be measured without its maintainers' involvement, but they can always ask for corrections or removal. The one exception is a checker whose types are not designed to be compared with TypeScript's across the corpus, such as an inference engine built only to serve lint rules (Biome, see CHECKERS.md). It is published only with its maintainers' agreement, because without their framing its numbers would mislead.
+A public checker is measured without inviting its maintainers first. Their review is welcome and recorded, not required, and they can always ask for corrections or removal.
 
 ## 8. Limitations
 
@@ -433,7 +436,7 @@ Maintainer review is asked for and recorded, not required: a public checker can 
 - **Corpus bias.** See 4.3.
 - **Scope differences.** Biome's inference serves lint rules, Ezno's is deliberately different, stc is archived. The site states each checker's goal next to its numbers.
 - **Licensing.** The corpus and baselines are Apache-2.0 (microsoft/TypeScript). The reference archives redistribute derived data and carries TypeScript's license and notice. ts-conformance's own code is MIT.
-- **Conflict of interest.** The maintainer of ts-conformance also maintains ez-checker, and ez-checker is developed against this corpus: its CI ratchet (`oracle/baseline.lock`) is trained on the same reference, so its scores here are scores on code it was tuned to (see "The corpus and the answers are public"). Mitigations: the same adapter rules and scoring for all, alphabetical ordering, reference rows that validate the harness, unambiguous-only metrics next to every headline number (4.1), no publication until two checkers the maintainer does not maintain have rows (9), public per-entry results anyone can check, and an open invitation for other checkers' maintainers to review their adapters and this design.
+- **Conflict of interest.** The maintainer of ts-conformance also maintains ez-checker, and ez-checker is developed against this corpus: its CI ratchet (`oracle/baseline.lock`) is trained on the same reference, so its scores here are scores on code it was tuned to (see "The corpus and the answers are public"). Mitigations: the same adapter rules and scoring for all, alphabetical ordering, reference rows that validate the harness, unambiguous-only metrics next to every headline number (4.1), no publication until two checkers the maintainer does not maintain have rows (9), public per-entry results anyone can check, and an open welcome to criticism and corrections from maintainers and users, through an issue or pull request.
 
 ## 9. Milestones
 
