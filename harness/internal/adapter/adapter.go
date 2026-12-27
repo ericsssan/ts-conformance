@@ -43,13 +43,21 @@ type Adapter struct {
 	// OutputSuffix is what a baselines tool appends to <variant> in the
 	// files it writes; empty means ".types".
 	OutputSuffix string
-	Dir          string
+	// Version is the checker's release tag or commit, for an adapter whose
+	// own source pins the checker; else `harness run --checker-version`.
+	Version string
+	Dir     string
 }
 
 var (
 	envRE    = regexp.MustCompile(`^[A-Z][A-Z0-9_]*=.*$`)
 	suffixRE = regexp.MustCompile(`^\.[A-Za-z0-9.]{1,32}$`)
 )
+
+var versionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+/() -]{0,127}$`)
+
+// ValidVersion reports whether s can be recorded as a checker's version.
+func ValidVersion(s string) bool { return versionRE.MatchString(s) }
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
@@ -82,7 +90,7 @@ func Parse(src string) (*Adapter, error) {
 	}
 	a := &Adapter{}
 	strs := map[string]*string{"name": &a.Name, "repository": &a.Repository, "kind": &a.Kind, "image": &a.Image, "lib": &a.Lib,
-		"output_suffix": &a.OutputSuffix}
+		"output_suffix": &a.OutputSuffix, "version": &a.Version}
 	arrs := map[string]*[]string{"run": &a.Run, "maintainers": &a.Maintainers, "placeholders": &a.Placeholders, "env": &a.Env}
 	for k, v := range kv {
 		if p, ok := strs[k]; ok && v.Kind == minitoml.String {
@@ -108,6 +116,9 @@ func Parse(src string) (*Adapter, error) {
 	if a.Image != "" && !PinnedImage(a.Image) {
 		// A tag can move; the run must be reproducible (DESIGN.md 3.2).
 		return nil, fmt.Errorf("adapter.toml: image must be pinned by digest (name@sha256:...)")
+	}
+	if a.Version != "" && !ValidVersion(a.Version) {
+		return nil, fmt.Errorf("adapter.toml: bad version %q", a.Version)
 	}
 	for _, e := range a.Env {
 		if !envRE.MatchString(e) {

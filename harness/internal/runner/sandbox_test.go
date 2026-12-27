@@ -398,3 +398,39 @@ func TestContainerKillNil(t *testing.T) {
 		t.Errorf("Start after Kill(nil): %v", err)
 	}
 }
+
+// TestKillWaitsForKill: the signal handler's Kill(nil) does not return while
+// another Kill is still removing the container.
+func TestKillWaitsForKill(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	removed := false
+	c := &Container{Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1}
+	c.run = func(args ...string) ([]byte, error) {
+		switch args[0] {
+		case "kill":
+			close(entered)
+			<-release
+		case "rm":
+			removed = true
+		}
+		return nil, nil
+	}
+	cmd, err := c.Command([]string{"a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go c.Kill(cmd)
+	<-entered
+	done := make(chan struct{})
+	go func() { c.Kill(nil); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("Kill(nil) returned during another Kill")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	<-done
+	if !removed {
+		t.Error("not removed")
+	}
+}

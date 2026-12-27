@@ -157,6 +157,7 @@ func buildOne(c *SuiteCounts, prefix, path string, root *os.Root, inErr bool) ([
 		return nil, nil, err
 	}
 	units := map[string]testcase.Unit{}
+	named := map[string]int{} // files of the test by section name
 	var in *testInput
 	code, err := readTest(root, bl.Header)
 	switch {
@@ -178,6 +179,7 @@ func buildOne(c *SuiteCounts, prefix, path string, root *os.Root, inErr bool) ([
 				c.DuplicateUnits++
 			}
 			units[u.BaselineName] = u
+			named[u.BaselineName]++
 			in.paths[u.BaselineName] = u.Path
 			if tc.InvalidPath == "" {
 				// The runner's file system is a map: a later file with
@@ -190,6 +192,16 @@ func buildOne(c *SuiteCounts, prefix, path string, root *os.Root, inErr bool) ([
 		c.MissingTestFile++
 	default:
 		return nil, nil, err
+	}
+	// Each section of a file rebuilds that file's source, so a section may be
+	// repeated only as often as the test names the file (three tests at
+	// v7.0.2 name one twice). Without this the parse time of a checker's
+	// output is bounded only by sections times source size.
+	seen := map[string]int{}
+	for _, sec := range bl.Sections {
+		if seen[sec.Name]++; seen[sec.Name] > max(1, named[sec.Name]) {
+			return nil, nil, fmt.Errorf("%s: section %q repeated", path, sec.Name)
+		}
 	}
 	var all []Record
 	for _, sec := range bl.Sections {

@@ -321,3 +321,31 @@ func TestBuildSuiteUTF16(t *testing.T) {
 		}
 	}
 }
+
+// TestRepeatedSection: a section may be repeated only as often as the test
+// case names the file.
+func TestRepeatedSection(t *testing.T) {
+	const head = "//// [tests/cases/compiler/a.ts] ////\n\n"
+	const sec = "=== a.ts ===\nx;\n>x : any\n\n"
+	for name, tc := range map[string]struct {
+		test, sections string
+		ok             bool
+	}{
+		"once":             {"x;", sec, true},
+		"twice":            {"x;", sec + sec, false},
+		"named twice":      {"// @filename: a.ts\ny;\n// @filename: a.ts\nx;", sec + sec, true},
+		"named twice, 3":   {"// @filename: a.ts\ny;\n// @filename: a.ts\nx;", sec + sec + sec, false},
+		"unmatched, twice": {"x;", "=== b.ts ===\n=== b.ts ===\n", false},
+	} {
+		root, dir := t.TempDir(), t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "tests/cases/compiler"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(root, "tests/cases/compiler/a.ts"), []byte(tc.test), 0o644)
+		os.WriteFile(filepath.Join(dir, "a.types"), []byte(head+tc.sections), 0o644)
+		_, err := BuildSuite("compiler", dir, root, &Outputs{}, "")
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

@@ -108,6 +108,10 @@ jobs:
           docker pull "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/tsgo/adapter.toml)"
           "$RUNNER_TEMP/dumper/harness" run --adapter tsgo --build "$RUNNER_TEMP/dumper/adapter" \
             --sandbox container --runtime docker --out "$RUNNER_TEMP/tsgo"
+      # A real complete run is publishable: its recomputed archive hashes,
+      # image, lock, config, adapter and version all match the checkout.
+      - name: publish-check
+        run: '"$RUNNER_TEMP/dumper/harness" publish-check "$RUNNER_TEMP/tsgo/summary.json"'
 
   # The Ezno adapter (DESIGN.md 3): builds it and its checker in containers
   # and runs its tests. It is not run over the corpus, so no figures of the

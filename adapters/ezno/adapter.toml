@@ -3,6 +3,8 @@
 name        = "ezno"
 repository  = "https://github.com/kaleidawave/ezno"
 kind        = "protocol"
+# The release Cargo.toml pins.
+version     = "release/ezno-0.0.23 (f270633a)"
 # {build} holds bin/ezno-adapter (adapters/ezno/build.sh).
 run         = ["{build}/bin/ezno-adapter"]
 # The binary is static; the image only supplies a root file system.

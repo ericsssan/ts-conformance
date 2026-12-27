@@ -3,8 +3,8 @@
 [tsrs](https://github.com/oxc-project/tsrs) (a Rust port of the TypeScript 7 checker) ships a test runner, `tsrs-test`, that writes `.types` output in the upstream format (CHECKERS.md). This adapter has no code of its own: it is a `baselines` adapter (`adapter.toml`), so the harness runs `tsrs-test` once over the pinned tests in the container sandbox, checks its output tree, parses each `.types` file with the reference parser against the same test case, and answers each reference entry with tsrs's entry for the same file, line, text and text anchor.
 
 ```
-harness run --adapter tsrs --build <dir with bin/tsrs-test> --out <dir>
-harness run --adapter tsrs --baselines <dir of <suite>/<variant>.types> --out <dir>
+harness run --adapter tsrs --build <dir with bin/tsrs-test> --checker-version <tag or commit> --out <dir>
+harness run --adapter tsrs --baselines <dir of <suite>/<variant>.types> --checker-version <tag or commit> --out <dir>
 ```
 
 `tsrs-test run` compares with tsgo's baselines and writes `<variant>.types.actual` only for a test whose output differs. The container gets the corpus's `tests/` directory and no baselines, so it writes every test's output and cannot read the expected answers. It exits 1 for the same reason.

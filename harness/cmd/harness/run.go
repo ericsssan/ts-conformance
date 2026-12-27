@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -36,6 +38,19 @@ type RunSummary struct {
 	Checker    string `json:"checker"`
 	Repository string `json:"repository"`
 	Kind       string `json:"kind"`
+	// CheckerVersion is the release tag or commit of the checker measured:
+	// adapter.toml's version, the pin for the tsgo row, else
+	// --checker-version.
+	CheckerVersion string `json:"checker_version"`
+	// The repository files the run used: the sha256 of corpus.lock, of
+	// harness.toml and of the adapter's directory.
+	LockSHA256    string `json:"lock_sha256"`
+	ConfigSHA256  string `json:"config_sha256"`
+	AdapterSHA256 string `json:"adapter_sha256"`
+	// The sha256 of the two reference archives rebuilt from what this run
+	// scored. They equal corpus.lock's only for the whole pinned corpus.
+	InputsSHA256  string `json:"inputs_sha256"`
+	AnswersSHA256 string `json:"answers_sha256"`
 	// Sandbox is "docker", "podman" or "local". Local results apply the
 	// timeout and output caps only and are for debugging, not publication.
 	Sandbox   string `json:"sandbox"`
@@ -128,11 +143,18 @@ type runSink struct {
 	input   *reference.TestInput
 	logged  int
 	abort   error
+	// arch, when set, hashes the reference stream as `harness archive` does.
+	arch *pinArchives
 }
 
 const maxLoggedTests = 50
 
 func (s *runSink) Put(name string, data []byte) error {
+	if s.arch != nil {
+		if err := s.arch.put(name, data); err != nil {
+			return err
+		}
+	}
 	if err := s.self.Put(name, data); err != nil {
 		return err
 	}
@@ -276,7 +298,7 @@ func sandboxFor(mode, runtime, image string, unpinned bool, ad *adapter.Adapter,
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	var unpinned bool
-	var lockPath, configPath, out, filter, name, adaptersDir, buildDir, sandbox, runtime, image, baselines string
+	var lockPath, configPath, out, filter, name, adaptersDir, buildDir, sandbox, runtime, image, baselines, version string
 	fs.StringVar(&lockPath, "lock", "corpus.lock", "path to corpus.lock")
 	fs.StringVar(&configPath, "config", "harness.toml", "path to harness.toml")
 	fs.StringVar(&out, "out", "", "write summary.json and selfcheck.json here (must not exist or be empty)")
@@ -287,6 +309,7 @@ func cmdRun(args []string) error {
 	fs.StringVar(&sandbox, "sandbox", "container", "container (docker or podman, DESIGN.md 3.2) or local (debugging only)")
 	fs.StringVar(&runtime, "runtime", "", "docker or podman (default: the first that answers)")
 	fs.StringVar(&image, "image", "", "container image (default: adapter.toml image)")
+	fs.StringVar(&version, "checker-version", "", "release tag or commit of the checker in --build or --baselines, when adapter.toml does not pin it; a result without one is not publishable")
 	fs.BoolVar(&unpinned, "unpinned-image", false, "accept an --image not pinned by digest (debugging only; recorded as unpinned)")
 	fs.StringVar(&baselines, "baselines", "", "baselines adapters: a directory the checker already wrote <suite>/<variant>.types into; without it the harness runs the checker UNSANDBOXED on the host, debugging only, and only with an explicit --sandbox local")
 	if err := fs.Parse(args); err != nil {
@@ -295,16 +318,20 @@ func cmdRun(args []string) error {
 	if fs.NArg() != 0 || name == "" || out == "" {
 		return errors.New("run: --adapter and --out are required")
 	}
-	l, err := lock.Load(lockPath)
+	repo, err := loadRepo(lockPath, configPath)
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(configPath)
-	if err != nil {
-		return err
-	}
+	l, cfg := repo.lock, repo.config
 	ad, err := adapter.Load(adaptersDir, name)
 	if err != nil {
+		return err
+	}
+	adapterSHA, err := dirSHA256(ad.Dir)
+	if err != nil {
+		return err
+	}
+	if version, err = checkerVersion(ad, l, version); err != nil {
 		return err
 	}
 	if err := emptyDir(out); err != nil {
@@ -320,8 +347,12 @@ func cmdRun(args []string) error {
 	}
 	start := time.Now()
 	sum := &RunSummary{Checker: ad.Name, Repository: ad.Repository, Kind: ad.Kind, Tag: l.Tag, Commit: l.Commit,
+		CheckerVersion: version, LockSHA256: repo.lockSHA256, ConfigSHA256: repo.configSHA256, AdapterSHA256: adapterSHA,
 		ParserVersion: parserVersion, Statuses: map[string]int{}, Partial: filter != ""}
 	var ans answerer
+	// stop ends the signal watch of whichever adapter runs. It does not
+	// return once a signal has arrived.
+	stop := func() {}
 	switch ad.Kind {
 	case adapter.KindProtocol:
 		if buildDir == "" {
@@ -343,7 +374,7 @@ func cmdRun(args []string) error {
 		}
 		// On SIGINT or SIGTERM kill the adapter before exiting, so none
 		// outlives the run (Sweep removes any a SIGKILL leaves).
-		stop := onSignal(func() { sb.Kill(nil) })
+		stop = onSignal(func() { sb.Kill(nil) })
 		defer stop()
 		buildVar, path := adapterPaths(sb, buildDir)
 		argv, err := ad.Argv(map[string]string{"{build}": buildVar})
@@ -388,18 +419,26 @@ func cmdRun(args []string) error {
 			sum.Sandbox, sum.DebugOnly = ba.sandbox, true
 		}
 		ans = ba
-		// os.Exit skips deferred calls: remove the temporary output here.
-		stop := onSignal(ba.close)
-		defer stop()
+		if ba.stop != nil {
+			stop = ba.stop
+			defer stop()
+		}
 	}
-	defer ans.close()
+	closeAnswerer := sync.OnceFunc(ans.close)
+	defer closeAnswerer()
 	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum,
 		sc: score.New(normalise.Normalise, normalise.Version)}
+	if sink.arch, err = newPinArchives(l, co, "", ""); err != nil {
+		return err
+	}
 	counts, err := build(c, co, &reference.Outputs{Answers: sink, Inputs: sink})
 	if err != nil {
 		return err
 	}
 	sink.flush(score.StatusCrash, "no test case")
+	if sum.InputsSHA256, sum.AnswersSHA256, err = sink.arch.close(counts); err != nil {
+		return err
+	}
 	if p, ok := ans.(*protocolAnswerer); ok {
 		sum.Restarts = p.r.Restarts
 	}
@@ -411,6 +450,15 @@ func cmdRun(args []string) error {
 	if ad.Name == tsgoAdapter {
 		fails = append(fails, protocolSelfCheckFailures(sum.Summary, counts.Total.Unanchored, l.SelfCheck, counts.Partial)...)
 	}
+	return finishRun(closeAnswerer, stop, out, sum, res, counts, fails)
+}
+
+// finishRun cleans up while signals are still watched, then stops watching,
+// and only then writes the results: stop does not return once a signal has
+// arrived, and a later signal kills the process.
+func finishRun(closeAnswerer, stop func(), out string, sum *RunSummary, res *SelfCheck, counts *Counts, fails []string) error {
+	closeAnswerer()
+	stop()
 	return writeRun(out, sum, res, counts, fails)
 }
 
@@ -420,13 +468,18 @@ func writeRun(out string, sum *RunSummary, res *SelfCheck, counts *Counts, fails
 	res.Partial = counts.Partial
 	res.Pass = len(fails) == 0 && !counts.Partial
 	sum.SelfCheckPassed = len(fails) == 0
-	if err := writeJSON(filepath.Join(out, "summary.json"), sum); err != nil {
-		return err
-	}
 	if err := writeJSON(filepath.Join(out, "selfcheck.json"), res); err != nil {
 		return err
 	}
 	if err := writeJSON(filepath.Join(out, "counts.json"), counts); err != nil {
+		return err
+	}
+	// Last and by rename, so a summary.json is always a whole one.
+	tmp := filepath.Join(out, "summary.json.tmp")
+	if err := writeJSON(tmp, sum); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(out, "summary.json")); err != nil {
 		return err
 	}
 	fmt.Print(formatRun(sum, res))
@@ -452,8 +505,9 @@ func adapterPaths(sb runner.Sandbox, buildDir string) (build, path string) {
 
 // onSignal runs cleanup and exits 128+signal (130 on SIGINT, 143 on
 // SIGTERM) when one of them arrives, since os.Exit skips deferred cleanup.
-// The returned func stops watching. If a signal has arrived it never
-// returns, so the caller cannot end the process before cleanup is done.
+// The returned func stops watching and may be called again. If a signal has
+// arrived it never returns, so the caller can neither end the process before
+// cleanup is done nor go on to write results.
 func onSignal(cleanup func()) func() {
 	sig := make(chan os.Signal, 1)
 	done := make(chan struct{})
@@ -478,7 +532,7 @@ func onSignal(cleanup func()) func() {
 			}
 		}
 	}()
-	return func() { signal.Stop(sig); close(done); <-stopped }
+	return sync.OnceFunc(func() { signal.Stop(sig); close(done); <-stopped })
 }
 
 func exitCode(s os.Signal) int {
@@ -508,7 +562,11 @@ func formatRun(s *RunSummary, self *SelfCheck) string {
 	if s.DebugOnly {
 		mode += ", debugging only"
 	}
-	fmt.Fprintf(&b, "%s at %s [%s]\n", s.Checker, s.Tag, mode)
+	version := s.CheckerVersion
+	if version == "" {
+		version = "version not recorded"
+	}
+	fmt.Fprintf(&b, "%s %s at %s [%s]\n", s.Checker, version, s.Tag, mode)
 	fmt.Fprintf(&b, "  N           %d (unambiguous %d)\n", a.N, u.N)
 	fmt.Fprintf(&b, "  coverage    %s\n", pair(a.Covered, a.N, u.Covered, u.N))
 	fmt.Fprintf(&b, "  exact       %s\n", pair(a.Exact, a.N, u.Exact, u.N))
@@ -543,11 +601,46 @@ type baselinesAnswerer struct {
 	roots   map[string]string
 	sandbox string
 	tmp     string
+	// stop ends the signal watch that removes tmp and the tool's container;
+	// it is nil when there is nothing to remove.
+	stop func()
 }
 
 func (b *baselinesAnswerer) close() {
 	if b.tmp != "" {
-		os.RemoveAll(b.tmp)
+		removeTree(b.tmp)
+	}
+}
+
+// removeTree is os.RemoveAll for a tree in which a tool may have taken the
+// permissions of the harness user's own directories away.
+func removeTree(dir string) {
+	// WalkDir visits a directory before reading it.
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if d != nil && d.IsDir() {
+			if fi, err := d.Info(); err == nil && fi.Mode().Perm()&0o700 != 0o700 {
+				os.Chmod(p, fi.Mode()|0o700)
+			}
+		}
+		return nil
+	})
+	if err := os.RemoveAll(dir); err != nil {
+		logf("harness run: " + quoted(err).Error())
+	}
+}
+
+// restoreModes gives the output directory and the suite directories the
+// modes the harness made them with, which a tool can change on some hosts
+// (podman on macOS). The harness owns them.
+func restoreModes(dir string, roots map[string]string) {
+	chmod := func(p string, mode fs.FileMode) {
+		if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
+			os.Chmod(p, mode)
+		}
+	}
+	chmod(dir, 0o777|os.ModeSticky)
+	for s := range roots {
+		chmod(filepath.Join(dir, s), 0o777)
 	}
 }
 
@@ -564,16 +657,19 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 		}
 		b.tmp, b.dir, b.sandbox = tmp, tmp, "local"
 		// A signal during the tool's run must not leave tmp behind.
-		stop := onSignal(func() { os.RemoveAll(tmp) })
-		defer stop()
+		b.stop = onSignal(func() { removeTree(tmp) })
+		fail := func(err error) (*baselinesAnswerer, error) {
+			b.close()
+			b.stop()
+			return nil, err
+		}
 		vars := map[string]string{"{build}": build, "{tests}": co.TestsDir, "{out}": tmp}
 		argv, err := ad.Argv(vars)
 		if err == nil {
 			err = makeSuiteDirs(tmp, roots, 0o755)
 		}
 		if err != nil {
-			b.close()
-			return nil, err
+			return fail(err)
 		}
 		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Env = append(runner.Env(os.Getenv("PATH")), ad.Environ(vars)...)
@@ -585,8 +681,7 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 		err = cmd.Run()
 		logTool(ad.Name, outBuf.b)
 		if err := b.accept(ad, err); err != nil {
-			b.close()
-			return nil, err
+			return fail(err)
 		}
 		return b, nil
 	}
@@ -637,18 +732,26 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	c.Mounts = append(c.Mounts,
 		runner.Mount{Host: filepath.Join(co.TestsDir, "tests"), Container: "/corpus/tests"},
 		runner.Mount{Host: b.dir, Container: "/out", Writable: true})
+	// A mount point cannot be renamed or removed, so the tool cannot replace
+	// a suite directory, whatever the host's file sharing makes of the
+	// sticky bit.
+	for _, s := range slices.Sorted(maps.Keys(roots)) {
+		c.Mounts = append(c.Mounts, runner.Mount{Host: filepath.Join(b.dir, s), Container: "/out/" + s, Writable: true})
+	}
 	// A copy for the signal handler: Kill(nil) leaves c unable to start the
 	// container that removes the tool's directories.
 	cleaner := &runner.Container{Runtime: c.Runtime, Image: c.Image, Mounts: slices.Clone(c.Mounts),
 		MemoryBytes: c.MemoryBytes, DiskBytes: c.DiskBytes, Pids: c.Pids, User: c.User}
-	stop := onSignal(func() {
+	// Watched until the caller has closed b.
+	b.stop = onSignal(func() {
 		c.Kill(nil)
+		restoreModes(b.dir, roots)
 		removeAsContainer(cleaner, roots)
-		os.RemoveAll(tmp)
+		removeTree(tmp)
 	})
-	defer stop()
 	fail := func(err error) (*baselinesAnswerer, error) {
 		b.close()
+		b.stop()
 		return nil, err
 	}
 	if err := os.Mkdir(b.dir, 0o700); err != nil {
@@ -704,6 +807,7 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 				c.Kill(cmd)
 				<-done
 				logTool(ad.Name, outBuf.b)
+				restoreModes(b.dir, roots)
 				removeAsContainer(c, roots)
 				return fail(full)
 			}
@@ -716,6 +820,7 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	// Directories the tool made below the suite ones belong to its user, so
 	// the harness may not be able to remove them later. No container may run
 	// after accept has checked the output.
+	restoreModes(b.dir, roots)
 	removeAsContainer(c, roots)
 	if err := b.accept(ad, err); err != nil {
 		return fail(err)

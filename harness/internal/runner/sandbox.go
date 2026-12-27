@@ -26,7 +26,8 @@ type Sandbox interface {
 	// Command returns the command that starts argv with exactly env.
 	Command(argv, env []string) (*exec.Cmd, error)
 	// Kill kills the adapter and everything it started, and releases what
-	// Command set up. It is called once per started command.
+	// Command set up. It is called once per started command. A call during
+	// another Kill returns only after that one has finished.
 	Kill(cmd *exec.Cmd)
 	// Start starts cmd (from Command) under the sandbox's lock and records
 	// its pid, so Kill(nil) from a signal handler never reads cmd.Process
@@ -55,6 +56,7 @@ type Sandbox interface {
 // is for debugging, never for publication.
 type Local struct {
 	mu     sync.Mutex // Kill may come from a signal handler
+	killMu sync.Mutex // held for a whole Kill
 	home   string
 	cmd    *exec.Cmd
 	pid    int  // cmd's pid once Start returned
@@ -106,6 +108,8 @@ func (l *Local) Start(cmd *exec.Cmd) error {
 // command. The group is never sent the harness's SIGINT (Setpgid), so it
 // must be killed here.
 func (l *Local) Kill(cmd *exec.Cmd) {
+	l.killMu.Lock()
+	defer l.killMu.Unlock()
 	pid, home := 0, ""
 	l.mu.Lock()
 	if cmd == nil {
@@ -189,9 +193,13 @@ type Container struct {
 	// its own creation time, for Sweep.
 	RunID string
 
-	mu   sync.Mutex // guards name, cmd, pid, closed: Kill may come from a signal handler
-	name string
-	cmd  *exec.Cmd // the runtime client of name
+	mu sync.Mutex // guards name, cmd, pid, closed: Kill may come from a signal handler
+	// killMu is held for a whole Kill, so that a signal handler's Kill(nil)
+	// does not return, and the process exit, while another Kill has taken
+	// the name and not yet removed the container.
+	killMu sync.Mutex
+	name   string
+	cmd    *exec.Cmd // the runtime client of name
 	// pid is the client pid once Start returned. Only Kill clears it, so a reused
 	// pgid could be SIGKILLed in a tiny window; accepted.
 	pid    int
@@ -513,6 +521,8 @@ func oomKills(events string) int64 {
 // Start returned), so Kill(nil) kills the client, waits for it to exit, and runs
 // rm --force once more.
 func (c *Container) Kill(cmd *exec.Cmd) {
+	c.killMu.Lock()
+	defer c.killMu.Unlock()
 	pid := 0
 	c.mu.Lock()
 	name := c.name
