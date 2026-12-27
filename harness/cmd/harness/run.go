@@ -650,23 +650,60 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var oom bool
-	select {
-	case err = <-done:
-		oom = c.OOMKilled()
-		c.Kill(cmd)
-	case <-time.After(toolTimeout):
-		c.Kill(cmd)
-		<-done
-		err = fmt.Errorf("killed after %v", toolTimeout)
+	deadline := time.After(toolTimeout)
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for running := true; running; {
+		select {
+		case err = <-done:
+			oom, running = c.OOMKilled(), false
+			c.Kill(cmd)
+		case <-deadline:
+			c.Kill(cmd)
+			<-done
+			err, running = fmt.Errorf("killed after %v", toolTimeout), false
+		case <-tick.C:
+			// The output mount has no size limit of its own.
+			if full := checkSize(b.dir, maxOutputTotal, maxOutputEntries); full != nil {
+				c.Kill(cmd)
+				<-done
+				logTool(ad.Name, outBuf.b)
+				removeAsContainer(c)
+				return fail(full)
+			}
+		}
 	}
 	logTool(ad.Name, outBuf.b)
 	if oom {
 		logf("harness run: " + ad.Name + " had a process killed for memory")
 	}
 	if err := b.accept(ad, err); err != nil {
+		removeAsContainer(c)
 		return fail(err)
 	}
+	// Directories the tool made below the suite ones belong to its user, so
+	// the harness may not be able to remove them later.
+	removeAsContainer(c)
 	return b, nil
+}
+
+// removeAsContainer removes, as the tool's own user, what it left below the
+// suite directories other than the files in them.
+func removeAsContainer(c *runner.Container) {
+	cmd, err := c.Command([]string{"/usr/bin/find", "/out", "-mindepth", "2", "-type", "d", "-exec", "/bin/rm", "-rf", "{}", "+"}, runner.Env("/usr/bin:/bin"))
+	if err != nil {
+		return
+	}
+	cmd.WaitDelay = time.Second
+	if err := c.Start(cmd); err == nil {
+		t := time.AfterFunc(time.Minute, func() { c.Kill(cmd) })
+		err = cmd.Wait()
+		t.Stop()
+		if err != nil {
+			logf("harness run: removing the tool's directories: " + safetext.Quote(err.Error()))
+		}
+	}
+	c.Kill(cmd)
 }
 
 // accept checks what a tool wrote and renames its output files to the
@@ -689,7 +726,7 @@ func (b *baselinesAnswerer) accept(ad *adapter.Adapter, runErr error) error {
 	for s := range b.roots {
 		entries, err := os.ReadDir(filepath.Join(b.dir, s))
 		if err != nil {
-			return err
+			return quoted(err)
 		}
 		for _, e := range entries {
 			variant, ok := strings.CutSuffix(e.Name(), suffix)
@@ -701,7 +738,7 @@ func (b *baselinesAnswerer) accept(ad *adapter.Adapter, runErr error) error {
 				continue
 			}
 			if err := os.Rename(filepath.Join(b.dir, s, e.Name()), filepath.Join(b.dir, s, variant+".types")); err != nil {
-				return err
+				return quoted(err)
 			}
 		}
 	}
@@ -726,15 +763,55 @@ func (w *capWriter) Write(p []byte) (int, error) {
 
 // Caps on a tool's output, which is read after it ran.
 const (
-	maxOutputFile  = 64 << 20
-	maxOutputTotal = 4 << 30
+	maxOutputFile    = 64 << 20
+	maxOutputTotal   = 1 << 30
+	maxOutputEntries = 200_000
 )
+
+// quoted makes an error safe to print: file names in a tool's output are
+// its own choice.
+func quoted(err error) error {
+	return errors.New("run: output: " + safetext.Quote(err.Error()))
+}
+
+// checkSize fails when dir holds more than maxBytes or maxEntries, or has a
+// part that cannot be read. Files that vanish during the walk are ignored:
+// the tool may still be running.
+func checkSize(dir string, maxBytes int64, maxEntries int) error {
+	var total int64
+	n := 0
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		var fi fs.FileInfo
+		if err == nil {
+			fi, err = d.Info()
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			total += fi.Size()
+		}
+		if n++; total > maxBytes || n > maxEntries {
+			return fmt.Errorf("more than %d bytes or %d entries", maxBytes, maxEntries)
+		}
+		return nil
+	})
+	if err != nil {
+		return quoted(err)
+	}
+	return nil
+}
 
 // checkTree accepts only directories and regular files with one link: the
 // output is untrusted (DESIGN.md 3.2, Build).
 func checkTree(dir string) error {
-	var total int64
-	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	if err := checkSize(dir, maxOutputTotal, maxOutputEntries); err != nil {
+		return err
+	}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -746,13 +823,17 @@ func checkTree(dir string) error {
 			return nil
 		}
 		if !fi.Mode().IsRegular() || nlink(fi) != 1 {
-			return fmt.Errorf("run: %s is not a regular file with one link", safetext.Quote(p))
+			return fmt.Errorf("%s is not a regular file with one link", p)
 		}
-		if total += fi.Size(); fi.Size() > maxOutputFile || total > maxOutputTotal {
-			return fmt.Errorf("run: output is too large at %s", safetext.Quote(p))
+		if fi.Size() > maxOutputFile {
+			return fmt.Errorf("%s is too large", p)
 		}
 		return nil
 	})
+	if err != nil {
+		return quoted(err)
+	}
+	return nil
 }
 
 // recordSink keeps the records of the types files it is given.

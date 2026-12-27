@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
@@ -52,5 +53,31 @@ func TestBaselinesAcceptSymlink(t *testing.T) {
 	}
 	if err := b.accept(&adapter.Adapter{Name: "fake"}, nil); err == nil {
 		t.Error("a symlinked suite directory was accepted")
+	}
+}
+
+func TestOutputLimits(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("1234"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSize(dir, 4, 2); err != nil {
+		t.Error(err)
+	}
+	if checkSize(dir, 3, 2) == nil || checkSize(dir, 4, 1) == nil {
+		t.Error("over the cap accepted")
+	}
+}
+
+// TestOutputErrorsQuoted: a file name the tool chose never reaches the
+// terminal or a CI log raw.
+func TestOutputErrorsQuoted(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("x", filepath.Join(dir, "a\n::error::\x1b")); err != nil {
+		t.Fatal(err)
+	}
+	err := checkTree(dir)
+	if err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Fatalf("%q", err)
 	}
 }
