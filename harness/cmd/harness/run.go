@@ -1,19 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
 	"github.com/ericsssan/ts-conformance/harness/internal/config"
@@ -47,9 +52,11 @@ type RunSummary struct {
 	Statuses          map[string]int `json:"statuses"`
 	PlaceholderAnswer int            `json:"placeholder_answers"`
 	Restarts          int            `json:"restarts"`
-	Aborted           string         `json:"aborted,omitempty"`
-	Partial           bool           `json:"partial,omitempty"`
-	Seconds           int64          `json:"seconds"`
+	Aborted           string         `json:"aborted"`
+	Partial           bool           `json:"partial"`
+	// SelfCheckPassed is false when the harness check of this run failed.
+	SelfCheckPassed bool  `json:"selfcheck_passed"`
+	Seconds         int64 `json:"seconds"`
 }
 
 // tsgoAdapter is the reference row that runs the pinned compiler through the
@@ -353,11 +360,33 @@ func cmdRun(args []string) error {
 		for _, s := range l.Suites {
 			roots[s] = co.SuitePaths(s).TestsRoot
 		}
-		ba, err := newBaselinesAnswerer(ad, baselines, buildDir, sandbox, co, roots)
-		if err != nil {
-			return err
+		var ba *baselinesAnswerer
+		if baselines == "" && sandbox == "container" {
+			if buildDir == "" {
+				return errors.New("run: --build is required to run a baselines tool")
+			}
+			if buildDir, err = filepath.Abs(buildDir); err != nil {
+				return err
+			}
+			sb, err := sandboxFor(sandbox, runtime, image, unpinned, ad, buildDir, cfg.Limits)
+			if err != nil {
+				return err
+			}
+			c := sb.(*runner.Container)
+			if ba, err = runBaselinesContainer(ad, c, co, roots); err != nil {
+				return err
+			}
+			sum.Image, sum.ImagePin = c.Image, "digest"
+			if !adapter.PinnedImage(c.Image) {
+				sum.ImagePin = "unpinned"
+			}
+			sum.Sandbox, sum.DebugOnly = ba.sandbox, sum.ImagePin != "digest"
+		} else {
+			if ba, err = newBaselinesAnswerer(ad, baselines, buildDir, sandbox, co, roots); err != nil {
+				return err
+			}
+			sum.Sandbox, sum.DebugOnly = ba.sandbox, true
 		}
-		sum.Sandbox, sum.DebugOnly = ba.sandbox, ba.sandbox != "container"
 		ans = ba
 		// os.Exit skips deferred calls: remove the temporary output here.
 		stop := onSignal(ba.close)
@@ -382,8 +411,15 @@ func cmdRun(args []string) error {
 	if ad.Name == tsgoAdapter {
 		fails = append(fails, protocolSelfCheckFailures(sum.Summary, counts.Total.Unanchored, l.SelfCheck, counts.Partial)...)
 	}
+	return writeRun(out, sum, res, counts, fails)
+}
+
+// writeRun records the outcome of the harness self-check, writes the run's
+// files and returns the error that fails the run, if any.
+func writeRun(out string, sum *RunSummary, res *SelfCheck, counts *Counts, fails []string) error {
 	res.Partial = counts.Partial
 	res.Pass = len(fails) == 0 && !counts.Partial
+	sum.SelfCheckPassed = len(fails) == 0
 	if err := writeJSON(filepath.Join(out, "summary.json"), sum); err != nil {
 		return err
 	}
@@ -405,9 +441,6 @@ func cmdRun(args []string) error {
 	return nil
 }
 
-// onSignal runs cleanup and exits 128+signal (130 on SIGINT, 143 on
-// SIGTERM) when one of them arrives, since os.Exit skips deferred cleanup.
-// The returned func stops watching.
 // adapterPaths returns {build} and PATH for the adapter: host paths in
 // local mode, the /adapter mount in a container (pinned or not).
 func adapterPaths(sb runner.Sandbox, buildDir string) (build, path string) {
@@ -417,20 +450,35 @@ func adapterPaths(sb runner.Sandbox, buildDir string) (build, path string) {
 	return "/adapter", "/adapter/bin:/usr/local/bin:/usr/bin:/bin"
 }
 
+// onSignal runs cleanup and exits 128+signal (130 on SIGINT, 143 on
+// SIGTERM) when one of them arrives, since os.Exit skips deferred cleanup.
+// The returned func stops watching. If a signal has arrived it never
+// returns, so the caller cannot end the process before cleanup is done.
 func onSignal(cleanup func()) func() {
 	sig := make(chan os.Signal, 1)
 	done := make(chan struct{})
+	stopped := make(chan struct{})
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	exit := func(s os.Signal) {
+		cleanup()
+		logf("harness run: " + s.String() + ": cleaned up")
+		os.Exit(exitCode(s))
+	}
 	go func() {
 		select {
 		case s := <-sig:
-			cleanup()
-			logf("harness run: " + s.String() + ": cleaned up")
-			os.Exit(exitCode(s))
+			exit(s)
 		case <-done:
+			// signal.Stop has returned: nothing more is sent on sig.
+			select {
+			case s := <-sig:
+				exit(s)
+			default:
+				close(stopped)
+			}
 		}
 	}()
-	return func() { signal.Stop(sig); close(done) }
+	return func() { signal.Stop(sig); close(done); <-stopped }
 }
 
 func exitCode(s os.Signal) int {
@@ -507,7 +555,7 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 	b := &baselinesAnswerer{commit: co.Lock.Commit, dir: dir, roots: roots, sandbox: "given"}
 	if dir == "" {
 		if sandbox != "local" {
-			return nil, errors.New("run: running a baselines adapter is local only for now; pass --sandbox local, or --baselines with its output")
+			return nil, errors.New("run: --sandbox must be container or local")
 		}
 		logf("harness run: LOCAL MODE for " + ad.Name + ": the baselines tool runs UNSANDBOXED on the host with your user's access; debugging only")
 		tmp, err := os.MkdirTemp("", "ts-conformance-baselines-")
@@ -520,31 +568,268 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 		defer stop()
 		vars := map[string]string{"{build}": build, "{tests}": co.TestsDir, "{out}": tmp}
 		argv, err := ad.Argv(vars)
+		if err == nil {
+			err = makeSuiteDirs(tmp, roots, 0o755)
+		}
 		if err != nil {
 			b.close()
 			return nil, err
 		}
 		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Env = runner.Env(os.Getenv("PATH"))
+		cmd.Env = append(runner.Env(os.Getenv("PATH")), ad.Environ(vars)...)
 		// The tool's output is untrusted: it is capped and every line
 		// quoted (safetext), never copied raw to the terminal or CI log.
 		outBuf := &capWriter{max: 64 << 10}
 		cmd.Stdout, cmd.Stderr = outBuf, outBuf
 		logf("harness run: " + safetext.Quote(strings.Join(argv, " ")))
 		err = cmd.Run()
-		for _, l := range safetext.Lines(outBuf.b, 50) {
-			logf("  " + ad.Name + " " + l)
-		}
-		if err != nil {
+		logTool(ad.Name, outBuf.b)
+		if err := b.accept(ad, err); err != nil {
 			b.close()
-			return nil, fmt.Errorf("run: %s: %w", ad.Name, err)
+			return nil, err
 		}
+		return b, nil
 	}
 	if err := checkTree(b.dir); err != nil {
 		b.close()
 		return nil, err
 	}
 	return b, nil
+}
+
+func logTool(name string, out []byte) {
+	for _, l := range safetext.Lines(out, 50) {
+		logf("  " + name + " " + l)
+	}
+}
+
+// makeSuiteDirs creates <dir>/<suite>. They belong to the harness, so it can
+// remove the files a container user wrote into them.
+func makeSuiteDirs(dir string, roots map[string]string, mode fs.FileMode) error {
+	for s := range roots {
+		d := filepath.Join(dir, s)
+		if err := os.Mkdir(d, mode); err != nil {
+			return err
+		}
+		if err := os.Chmod(d, mode); err != nil { // not cut by the umask
+			return err
+		}
+	}
+	return nil
+}
+
+// toolTimeout bounds a baselines tool's one run over the whole corpus.
+const toolTimeout = 30 * time.Minute
+
+// runBaselinesContainer runs a baselines tool in the container sandbox
+// (DESIGN.md 3.2). It sees the adapter build and the corpus's tests
+// directory, both read-only, and a fresh output directory. The expected
+// answers are never mounted: in the promoted layout they sit next to the
+// tests directory, not inside it.
+func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.Corpus, roots map[string]string) (*baselinesAnswerer, error) {
+	// 0700, so the world-writable output directory below is unreachable for
+	// other users of the host.
+	tmp, err := os.MkdirTemp("", "ts-conformance-baselines-")
+	if err != nil {
+		return nil, err
+	}
+	b := &baselinesAnswerer{commit: co.Lock.Commit, roots: roots, sandbox: c.Name(), tmp: tmp, dir: filepath.Join(tmp, "out")}
+	c.Mounts = append(c.Mounts,
+		runner.Mount{Host: filepath.Join(co.TestsDir, "tests"), Container: "/corpus/tests"},
+		runner.Mount{Host: b.dir, Container: "/out", Writable: true})
+	// A copy for the signal handler: Kill(nil) leaves c unable to start the
+	// container that removes the tool's directories.
+	cleaner := &runner.Container{Runtime: c.Runtime, Image: c.Image, Mounts: slices.Clone(c.Mounts),
+		MemoryBytes: c.MemoryBytes, DiskBytes: c.DiskBytes, Pids: c.Pids, User: c.User}
+	stop := onSignal(func() {
+		c.Kill(nil)
+		removeAsContainer(cleaner, roots)
+		os.RemoveAll(tmp)
+	})
+	defer stop()
+	fail := func(err error) (*baselinesAnswerer, error) {
+		b.close()
+		return nil, err
+	}
+	if err := os.Mkdir(b.dir, 0o700); err != nil {
+		return fail(err)
+	}
+	// The container's user is not the harness's. Sticky, so that it cannot
+	// replace the suite directories.
+	if err := os.Chmod(b.dir, 0o777|os.ModeSticky); err != nil {
+		return fail(err)
+	}
+	if err := makeSuiteDirs(b.dir, roots, 0o777); err != nil {
+		return fail(err)
+	}
+	vars := map[string]string{"{build}": "/adapter", "{tests}": "/corpus", "{out}": "/out"}
+	argv, err := ad.Argv(vars)
+	if err != nil {
+		return fail(err)
+	}
+	cmd, err := c.Command(argv, append(runner.Env("/adapter/bin:/usr/local/bin:/usr/bin:/bin"), ad.Environ(vars)...))
+	if err != nil {
+		return fail(err)
+	}
+	outBuf := &capWriter{max: 64 << 10}
+	cmd.Stdout, cmd.Stderr = outBuf, outBuf
+	cmd.WaitDelay = 10 * time.Second
+	logf("harness run: " + safetext.Quote(strings.Join(argv, " ")))
+	if err := c.Start(cmd); err != nil {
+		c.Kill(cmd)
+		return fail(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var oom bool
+	deadline := time.After(toolTimeout)
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for running := true; running; {
+		select {
+		case err = <-done:
+			oom, running = c.OOMKilled(), false
+			c.Kill(cmd)
+		case <-deadline:
+			c.Kill(cmd)
+			<-done
+			err, running = fmt.Errorf("killed after %v", toolTimeout), false
+		case <-tick.C:
+			// The output mount has no size limit of its own.
+			full := checkSize(b.dir, maxOutputTotal, maxOutputEntries)
+			if full == nil {
+				full = checkFree(b.dir, minFreeBytes)
+			}
+			if full != nil {
+				c.Kill(cmd)
+				<-done
+				logTool(ad.Name, outBuf.b)
+				removeAsContainer(c, roots)
+				return fail(full)
+			}
+		}
+	}
+	logTool(ad.Name, outBuf.b)
+	if oom {
+		logf("harness run: " + ad.Name + " had a process killed for memory")
+	}
+	// Directories the tool made below the suite ones belong to its user, so
+	// the harness may not be able to remove them later. No container may run
+	// after accept has checked the output.
+	removeAsContainer(c, roots)
+	if err := b.accept(ad, err); err != nil {
+		return fail(err)
+	}
+	return b, nil
+}
+
+// removeAsContainer removes, as the tool's own user, the directories it
+// made in /out, leaving the suite directories and the files in them. The
+// tool may have taken its own permissions away, so they are restored first.
+func removeAsContainer(c *runner.Container, roots map[string]string) {
+	argv := []string{"/usr/bin/find", "/out", "-mindepth", "1", "-type", "d"}
+	for s := range roots {
+		argv = append(argv, "!", "-path", "/out/"+s)
+	}
+	argv = append(argv, "-prune",
+		"-exec", "/bin/chmod", "-R", "u+rwx", "{}", ";",
+		"-exec", "/bin/rm", "-rf", "{}", "+")
+	cmd, err := c.Command(argv, runner.Env("/usr/bin:/bin"))
+	if err != nil {
+		return
+	}
+	cmd.WaitDelay = time.Second
+	if err := c.Start(cmd); err == nil {
+		t := time.AfterFunc(time.Minute, func() { c.Kill(cmd) })
+		err = cmd.Wait()
+		t.Stop()
+		if err != nil {
+			logf("harness run: removing the tool's directories: " + safetext.Quote(err.Error()))
+		}
+	}
+	c.Kill(cmd)
+}
+
+// accept checks what a tool wrote and renames its output files to the
+// <variant>.types the answerer reads. A tool may exit 1: a test runner does
+// that when its output differs from the baselines, and it has none here. It
+// still fails the run if it wrote no output.
+func (b *baselinesAnswerer) accept(ad *adapter.Adapter, runErr error) error {
+	var exit *exec.ExitError
+	if runErr != nil && !(errors.As(runErr, &exit) && exit.ExitCode() == 1) {
+		return fmt.Errorf("run: %s: %w", ad.Name, runErr)
+	}
+	if err := checkTree(b.dir); err != nil {
+		return err
+	}
+	suffix := ad.OutputSuffix
+	if suffix == "" {
+		suffix = ".types"
+	}
+	n := 0
+	for s := range b.roots {
+		entries, err := os.ReadDir(filepath.Join(b.dir, s))
+		if err != nil {
+			return quoted(err)
+		}
+		for _, e := range entries {
+			variant, ok := strings.CutSuffix(e.Name(), suffix)
+			if !ok || e.IsDir() {
+				continue
+			}
+			n++
+			if suffix == ".types" {
+				continue
+			}
+			if err := os.Rename(filepath.Join(b.dir, s, e.Name()), filepath.Join(b.dir, s, variant+".types")); err != nil {
+				return quoted(err)
+			}
+		}
+	}
+	if n == 0 {
+		return fmt.Errorf("run: %s wrote no %s file (exit: %v)", ad.Name, suffix, runErr)
+	}
+	return nil
+}
+
+// Caps on a .types file before it is parsed. Parsing keeps many times the
+// file's size in memory (16 MiB of output took 1.7 GB, and 8 MiB of minimal
+// entries over 4 GB): the cost is per line, and every record id repeats its
+// section name, which JSON escaping can make six times as long. The largest
+// baseline at the pin is 5 MiB and 70,000 lines, and its longest section line
+// under 200 bytes. At these caps the worst input found takes 1.2 GB.
+const (
+	maxTypesFile   = 8 << 20
+	maxTypesLines  = 200_000
+	maxSectionLine = 256
+)
+
+func checkTypesFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return quoted(err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxTypesFile+1))
+	if err != nil {
+		return quoted(err)
+	}
+	if len(b) > maxTypesFile {
+		return fmt.Errorf("over %d bytes", maxTypesFile)
+	}
+	if bytes.Count(b, []byte("\n")) > maxTypesLines {
+		return fmt.Errorf("over %d lines", maxTypesLines)
+	}
+	for l := range bytes.SplitSeq(b, []byte("\n")) {
+		if !bytes.HasPrefix(l, []byte("=== ")) {
+			continue
+		}
+		l = bytes.TrimSuffix(l, []byte("\r"))
+		if len(l) > maxSectionLine || !utf8.Valid(l) || bytes.ContainsFunc(l, unicode.IsControl) {
+			return fmt.Errorf("a section line over %d bytes or not printable", maxSectionLine)
+		}
+	}
+	return nil
 }
 
 // capWriter keeps the first max bytes written to it and drops the rest.
@@ -560,10 +845,72 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Caps on a tool's output, which is read after it ran.
+const (
+	maxOutputFile    = 64 << 20
+	maxOutputTotal   = 1 << 30
+	maxOutputEntries = 200_000
+	// The walk cannot see a deleted file the tool still holds open, so a run
+	// also stops before the output's filesystem fills up.
+	minFreeBytes = 2 << 30
+)
+
+// checkFree fails when dir's filesystem has less than min bytes available.
+func checkFree(dir string, min uint64) error {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return quoted(err)
+	}
+	if free := uint64(st.Bavail) * uint64(st.Bsize); free < min {
+		return fmt.Errorf("run: %d bytes free on the output filesystem, need %d", free, min)
+	}
+	return nil
+}
+
+// quoted makes an error safe to print: file names in a tool's output are
+// its own choice.
+func quoted(err error) error {
+	return errors.New("run: output: " + safetext.Quote(err.Error()))
+}
+
+// checkSize fails when dir holds more than maxBytes or maxEntries, or has a
+// part that cannot be read. Files that vanish during the walk are ignored:
+// the tool may still be running.
+func checkSize(dir string, maxBytes int64, maxEntries int) error {
+	var total int64
+	n := 0
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		var fi fs.FileInfo
+		if err == nil {
+			fi, err = d.Info()
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			total += fi.Size()
+		}
+		if n++; total > maxBytes || n > maxEntries {
+			return fmt.Errorf("more than %d bytes or %d entries", maxBytes, maxEntries)
+		}
+		return nil
+	})
+	if err != nil {
+		return quoted(err)
+	}
+	return nil
+}
+
 // checkTree accepts only directories and regular files with one link: the
 // output is untrusted (DESIGN.md 3.2, Build).
 func checkTree(dir string) error {
-	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	if err := checkSize(dir, maxOutputTotal, maxOutputEntries); err != nil {
+		return err
+	}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -575,10 +922,17 @@ func checkTree(dir string) error {
 			return nil
 		}
 		if !fi.Mode().IsRegular() || nlink(fi) != 1 {
-			return fmt.Errorf("run: %s is not a regular file with one link", p)
+			return fmt.Errorf("%s is not a regular file with one link", p)
+		}
+		if fi.Size() > maxOutputFile {
+			return fmt.Errorf("%s is too large", p)
 		}
 		return nil
 	})
+	if err != nil {
+		return quoted(err)
+	}
+	return nil
 }
 
 // recordSink keeps the records of the types files it is given.
@@ -616,8 +970,13 @@ func (b *baselinesAnswerer) answer(suite string, in *reference.TestInput, qs []r
 	variant := strings.TrimPrefix(in.Test, suite+"/")
 	o := &runner.Outcome{Status: score.StatusOK, Answers: map[string]score.Answer{}}
 	sdir := filepath.Join(b.dir, suite)
-	if _, err := os.Lstat(filepath.Join(sdir, variant+".types")); err != nil {
+	path := filepath.Join(sdir, variant+".types")
+	if _, err := os.Lstat(path); err != nil {
 		o.Status, o.Detail = score.StatusCrash, "no .types file written for this test"
+		return o, nil
+	}
+	if err := checkTypesFile(path); err != nil {
+		o.Status, o.Detail = score.StatusParseError, "unreadable .types file: "+err.Error()
 		return o, nil
 	}
 	rs := &recordSink{}

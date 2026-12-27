@@ -7,6 +7,7 @@
 //	harness archive --check               rebuild in memory, compare with corpus.lock
 //	harness verify --inputs F --answers F check archives against corpus.lock
 //	harness run --adapter NAME --out DIR  run an adapter, score it, self-check
+//	harness publish-check SUMMARY.json... fail unless the results may be published
 package main
 
 import (
@@ -48,6 +49,8 @@ func main() {
 		err = cmdVerify(args)
 	case "run":
 		err = cmdRun(args)
+	case "publish-check":
+		err = cmdPublishCheck(args)
 	default:
 		usage()
 	}
@@ -58,7 +61,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: harness fetch|reference|selfcheck|archive|verify|run [--lock corpus.lock] [--config harness.toml] [--out DIR] [--filter GLOB] [--inputs F --answers F]")
+	fmt.Fprintln(os.Stderr, "usage: harness fetch|reference|selfcheck|archive|verify|run|publish-check [--lock corpus.lock] [--config harness.toml] [--out DIR] [--filter GLOB] [--inputs F --answers F]")
 	os.Exit(2)
 }
 

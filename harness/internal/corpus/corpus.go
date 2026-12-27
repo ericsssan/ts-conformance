@@ -75,6 +75,9 @@ func MainPatterns(l *lock.Lock) []string {
 			p = append(p, "/tsc/testdata/tests/cases/"+s+"/")
 		}
 	}
+	if l.Layout == lock.LayoutPromoted {
+		p = append(p, "/tsc/testdata/tests/lib/")
+	}
 	return p
 }
 
@@ -83,7 +86,9 @@ func TestPatterns(l *lock.Lock) []string {
 	for _, s := range l.Suites {
 		p = append(p, "/tests/cases/"+s+"/")
 	}
-	return p
+	// The libraries tests reference as /.lib/, which checkers' own test
+	// runners read.
+	return append(p, "/tests/lib/")
 }
 
 // Dirs returns where the checkouts for a lock live under cacheRoot.

@@ -37,8 +37,19 @@ type Adapter struct {
 	// Placeholders are type strings the checker prints when it does not
 	// know a type; they count as declined (DESIGN.md 3.2).
 	Placeholders []string
+	// Env is "NAME=value" pairs a baselines tool gets on top of the
+	// harness's environment; values may use the variables of Run.
+	Env []string
+	// OutputSuffix is what a baselines tool appends to <variant> in the
+	// files it writes; empty means ".types".
+	OutputSuffix string
 	Dir          string
 }
+
+var (
+	envRE    = regexp.MustCompile(`^[A-Z][A-Z0-9_]*=.*$`)
+	suffixRE = regexp.MustCompile(`^\.[A-Za-z0-9.]{1,32}$`)
+)
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
@@ -70,8 +81,9 @@ func Parse(src string) (*Adapter, error) {
 		return nil, err
 	}
 	a := &Adapter{}
-	strs := map[string]*string{"name": &a.Name, "repository": &a.Repository, "kind": &a.Kind, "image": &a.Image, "lib": &a.Lib}
-	arrs := map[string]*[]string{"run": &a.Run, "maintainers": &a.Maintainers, "placeholders": &a.Placeholders}
+	strs := map[string]*string{"name": &a.Name, "repository": &a.Repository, "kind": &a.Kind, "image": &a.Image, "lib": &a.Lib,
+		"output_suffix": &a.OutputSuffix}
+	arrs := map[string]*[]string{"run": &a.Run, "maintainers": &a.Maintainers, "placeholders": &a.Placeholders, "env": &a.Env}
 	for k, v := range kv {
 		if p, ok := strs[k]; ok && v.Kind == minitoml.String {
 			*p = v.Str
@@ -93,12 +105,24 @@ func Parse(src string) (*Adapter, error) {
 	case a.Lib != "typescript" && a.Lib != "own":
 		return nil, fmt.Errorf("adapter.toml: lib must be \"typescript\" or \"own\"")
 	}
-	if a.Kind == KindProtocol && a.Image != "" && !PinnedImage(a.Image) {
+	if a.Image != "" && !PinnedImage(a.Image) {
 		// A tag can move; the run must be reproducible (DESIGN.md 3.2).
 		return nil, fmt.Errorf("adapter.toml: image must be pinned by digest (name@sha256:...)")
 	}
-	if a.Kind == KindBaselines && (!contains(a.Run, "{tests}") || !contains(a.Run, "{out}")) {
-		return nil, fmt.Errorf("adapter.toml: a baselines adapter's run needs {tests} and {out}")
+	for _, e := range a.Env {
+		if !envRE.MatchString(e) {
+			return nil, fmt.Errorf("adapter.toml: env entry %q is not NAME=value", e)
+		}
+	}
+	if a.OutputSuffix != "" && !suffixRE.MatchString(a.OutputSuffix) {
+		return nil, fmt.Errorf("adapter.toml: bad output_suffix %q", a.OutputSuffix)
+	}
+	if a.Kind != KindBaselines && (len(a.Env) > 0 || a.OutputSuffix != "") {
+		return nil, fmt.Errorf("adapter.toml: env and output_suffix are for baselines adapters")
+	}
+	cmdAndEnv := append(append([]string{}, a.Run...), a.Env...)
+	if a.Kind == KindBaselines && (!contains(cmdAndEnv, "{tests}") || !contains(cmdAndEnv, "{out}")) {
+		return nil, fmt.Errorf("adapter.toml: a baselines adapter's run or env needs {tests} and {out}")
 	}
 	return a, nil
 }
@@ -135,6 +159,18 @@ func (a *Adapter) Argv(vars map[string]string) ([]string, error) {
 		out[i] = s
 	}
 	return out, nil
+}
+
+// Environ expands Env as Argv expands Run.
+func (a *Adapter) Environ(vars map[string]string) []string {
+	var out []string
+	for _, e := range a.Env {
+		for k, v := range vars {
+			e = strings.ReplaceAll(e, k, v)
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // IsPlaceholder reports whether t is a declared placeholder.

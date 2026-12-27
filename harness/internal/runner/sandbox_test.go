@@ -14,14 +14,14 @@ import (
 
 func TestContainerArgs(t *testing.T) {
 	c := &Container{Runtime: "podman", Image: "alpine:latest", MemoryBytes: 1 << 30, DiskBytes: 1 << 20, Pids: 64,
-		Mounts: []Mount{{Host: "/h/build", Container: "/adapter"}}}
+		Mounts: []Mount{{Host: "/h/build", Container: "/adapter"}, {Host: "/h/out", Container: "/out", Writable: true}}}
 	if err := c.Check(); err != nil {
 		t.Fatal(err)
 	}
 	a := strings.Join(c.RunArgs("n1", []string{"/adapter/run", "--x"}, []string{"PATH=/bin", "HOME=/Users/me"}), " ")
 	for _, want := range []string{"--network none", "--read-only", "--memory 1073741824 --memory-swap 1073741824",
 		"--pids-limit 64", "run -i --name n1 --label ts-conformance-run=", "--label ts-conformance-host=", "--label ts-conformance-pid=", "--label ts-conformance-start=", "--label ts-conformance-created=", "--init", "--ipc none", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 65534:65534",
-		"--tmpfs /work:rw,exec,nosuid,nodev,size=1048576,mode=1777", "type=bind,src=/h/build,dst=/adapter,ro",
+		"--tmpfs /work:rw,exec,nosuid,nodev,size=1048576,mode=1777", "type=bind,src=/h/build,dst=/adapter,ro", "type=bind,src=/h/out,dst=/out --env",
 		"--env PATH=/bin --env HOME=/work", "-- alpine:latest /adapter/run --x"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
@@ -37,10 +37,10 @@ func TestContainerArgs(t *testing.T) {
 		"runtime": {Runtime: "sh", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1},
 		"image":   {Runtime: "docker", Image: "--privileged", MemoryBytes: 1, DiskBytes: 1, Pids: 1},
 		"limits":  {Runtime: "docker", Image: "x"},
-		"mount":   {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{"/a", "/work"}}},
-		"equals":  {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{"/a=b", "/b"}}},
-		"quote":   {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{"/a\"", "/b"}}},
-		"comma":   {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{"/a,rw", "/b"}}},
+		"mount":   {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{Host: "/a", Container: "/work"}}},
+		"equals":  {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{Host: "/a=b", Container: "/b"}}},
+		"quote":   {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{Host: "/a\"", Container: "/b"}}},
+		"comma":   {Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1, Mounts: []Mount{{Host: "/a,rw", Container: "/b"}}},
 	} {
 		if bad.Check() == nil {
 			t.Errorf("%s accepted", name)
@@ -164,7 +164,7 @@ done`
 	if o.Status != "timeout" {
 		t.Errorf("escape: %+v", o)
 	}
-	out, _ := exec.Command(rt, "ps", "-a", "--filter", "name=ts-conformance-", "--format", "{{.Names}}").Output()
+	out, _ := exec.Command(rt, "ps", "-a", "--filter", "label="+runLabel+"="+c.runID(), "--format", "{{.Names}}").Output()
 	if strings.TrimSpace(string(out)) != "" {
 		t.Errorf("containers left after kill: %s", out)
 	}
