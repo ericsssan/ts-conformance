@@ -78,7 +78,8 @@ func MainPatterns(l *lock.Lock) []string {
 	if l.Layout == lock.LayoutPromoted {
 		p = append(p, "/tsc/testdata/tests/lib/")
 	}
-	return p
+	// The lib files mounted into the sandbox.
+	return append(p, "/"+libDir+"/*.d.ts")
 }
 
 func TestPatterns(l *lock.Lock) []string {
@@ -400,9 +401,9 @@ func gitIn(dir string, args ...string) (string, error) {
 // layouts).
 const libDir = "tsc/internal/bundled/libs"
 
-// LibFile is one lib file at the pin. Its contents are not part of the
-// sparse checkout; GitBlob (the object id from the pinned tree) names them
-// exactly, and the runner mounts them from the pin (DESIGN.md 3.2).
+// LibFile is one lib file at the pin. GitBlob (the object id from the pinned
+// tree) names its contents exactly; the runner mounts them from the pin
+// (DESIGN.md 3.2).
 type LibFile struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
@@ -429,6 +430,24 @@ func (c *Corpus) LibFiles() ([]LibFile, error) {
 		return nil, fmt.Errorf("no lib files under %s at %s", libDir, c.Lock.Commit)
 	}
 	return libs, nil
+}
+
+// LibContents returns the lib files of the pinned commit by name, read from
+// their blobs, not the working tree.
+func (c *Corpus) LibContents() (map[string][]byte, error) {
+	libs, err := c.LibFiles()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{}
+	for _, l := range libs {
+		b, err := gitBytes(c.MainDir, 16<<20, "cat-file", "blob", l.GitBlob)
+		if err != nil {
+			return nil, err
+		}
+		out[l.Name] = b
+	}
+	return out, nil
 }
 
 // The license and notice files at the root of the pinned tree.

@@ -33,7 +33,7 @@ func fakeRuntime(t *testing.T, body string) string {
 func fakeBaselines(dir string) (*baselinesAnswerer, error) {
 	c := &runner.Container{Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1}
 	co := &corpus.Corpus{Lock: &lock.Lock{}, TestsDir: dir}
-	return runBaselinesContainer(&adapter.Adapter{Name: "fake", Run: []string{"/bin/tool"}}, c, co, map[string]string{"compiler": ""})
+	return runBaselinesContainer(&adapter.Adapter{Name: "fake", Run: []string{"/bin/tool"}}, c, co, map[string]string{"compiler": ""}, map[string][]byte{"lib.d.ts": []byte("x\n")})
 }
 
 // waitFile waits for a fake runtime to create path.
@@ -202,10 +202,12 @@ func TestBaselinesContainerCleanup(t *testing.T) {
 	// permissions of the suite and output directories, which the tool's user
 	// does not own on Linux but may on other hosts.
 	ad := &adapter.Adapter{Name: "fake", Run: []string{"/bin/sh", "-c", `cd /out &&
+[ "$(cat /pinned-lib/lib.d.ts)" = x ] && ! touch /pinned-lib/y && ! touch /pinned-lib/lib.d.ts &&
 mkdir -p compiler/d/e other/d && echo x > compiler/d/e/f && echo x > other/d/f &&
 echo x > compiler/a.types && ! mv compiler moved &&
 chmod 000 compiler/d/e compiler/d other/d other && { chmod 000 compiler . || true; }`}}
-	b, err := runBaselinesContainer(ad, c, &corpus.Corpus{Lock: &lock.Lock{}, TestsDir: tests}, map[string]string{"compiler": ""})
+	b, err := runBaselinesContainer(ad, c, &corpus.Corpus{Lock: &lock.Lock{}, TestsDir: tests}, map[string]string{"compiler": ""},
+		map[string][]byte{"lib.d.ts": []byte("x\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,5 +218,26 @@ chmod 000 compiler/d/e compiler/d other/d other && { chmod 000 compiler . || tru
 	b.stop()
 	if _, err := os.Lstat(b.tmp); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("%s was left behind: %v", b.tmp, err)
+	}
+}
+
+// TestMountLibs: the lib files are written readable by any user, whatever
+// the umask, and mounted read-only.
+func TestMountLibs(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	c := &runner.Container{Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1}
+	dir := filepath.Join(t.TempDir(), "lib")
+	if err := mountLibs(c, dir, map[string][]byte{"lib.d.ts": []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]fs.FileMode{dir: 0o755, filepath.Join(dir, "lib.d.ts"): 0o644} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v", p, fi.Mode(), err)
+		}
+	}
+	args := strings.Join(c.RunArgs("n", []string{"a"}, nil), " ")
+	if want := "type=bind,src=" + dir + ",dst=/pinned-lib,ro "; !strings.Contains(args, want) {
+		t.Errorf("no %q in %s", want, args)
 	}
 }

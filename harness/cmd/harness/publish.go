@@ -10,9 +10,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -21,6 +24,7 @@ import (
 	"github.com/ericsssan/ts-conformance/harness/internal/lock"
 	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
 	"github.com/ericsssan/ts-conformance/harness/internal/safetext"
+	"github.com/ericsssan/ts-conformance/harness/internal/score"
 )
 
 // repoFiles are corpus.lock and harness.toml with the sha256 of the bytes
@@ -86,22 +90,42 @@ func dirSHA256(dir string) (string, error) {
 
 // checkerVersion is the version to record: the pin for the tsgo row, else
 // adapter.toml's, else what --checker-version gave. A flag that contradicts
-// the repository is an error.
+// the repository is an error, and so is a version that does not say which
+// checker was measured.
 func checkerVersion(ad *adapter.Adapter, l *lock.Lock, given string) (string, error) {
 	pinned := ad.Version
 	if ad.Name == tsgoAdapter {
 		pinned = l.Tag + " (" + l.Commit + ")"
 	}
+	v := pinned
 	switch {
 	case pinned != "" && given != "" && given != pinned:
 		return "", fmt.Errorf("run: --checker-version %q, but the repository pins %q", given, pinned)
-	case pinned != "":
-		return pinned, nil
-	case given != "" && !adapter.ValidVersion(given):
-		return "", fmt.Errorf("run: bad --checker-version %q", given)
+	case pinned == "":
+		v = given
 	}
-	return given, nil
+	if v != "" && !fixedVersion(v) {
+		return "", fmt.Errorf("run: bad checker version %s; give a release tag with a version number (v1.2.3) or a commit", safetext.Quote(v))
+	}
+	return v, nil
 }
+
+// fixedVersionRE is a commit, or a release tag with a version number of at
+// least two parts, optionally after a name (release/ezno-0.0.23) and before a
+// semver suffix (-rc.1). Either may have a commit in parentheses after it.
+var fixedVersionRE = regexp.MustCompile(`^([0-9a-fA-F]{7,40}|([A-Za-z][A-Za-z0-9_.]*[/_-])*v?[0-9]+(\.[0-9]+)+([+-][A-Za-z0-9._+-]*)?)( \([0-9a-fA-F]{7,40}\))?$`)
+
+// fixedVersion reports whether v names a release or commit, not a branch or
+// another name that moves. A ref is taken only from refs/tags/.
+func fixedVersion(v string) bool {
+	v = strings.TrimPrefix(v, "refs/tags/")
+	return adapter.ValidVersion(v) && fixedVersionRE.MatchString(v) && !strings.HasPrefix(v, "refs/")
+}
+
+// testStatuses are the names `harness run` counts tests under.
+var testStatuses = []string{score.StatusOK, score.StatusCrash, score.StatusParseError, score.StatusUnsupportedOptions,
+	score.StatusTimeout, score.StatusOOM, score.StatusOutputLimit, score.StatusDiskLimit, score.StatusProtocolError,
+	score.StatusInvalidPath}
 
 // publishable refuses a run summary whose numbers must not be published. It
 // fails closed: the summary has to say it is a complete run of the pinned
@@ -131,11 +155,27 @@ func publishable(s *RunSummary, repo *repoFiles, adaptersDir string) error {
 	refuse(l.AnswersSHA256 == "" || s.AnswersSHA256 != l.AnswersSHA256, "answers_sha256 is not the pinned answers")
 	refuse(s.ParserVersion != parserVersion, "another parser_version")
 	refuse(s.Summary.NormaliserVersion != normalise.Version, "another normaliser_version")
-	n := 0
-	for _, c := range s.Statuses {
-		n += c
+	// left is compared before it is reduced, so no sum can overflow.
+	left, over := s.Tests, false
+	for name, c := range s.Statuses {
+		refuse(!slices.Contains(testStatuses, name), "unknown status "+safetext.Quote(name))
+		refuse(c < 0, "negative status count")
+		if c > left {
+			over = true
+		} else if c > 0 {
+			left -= c
+		}
 	}
-	refuse(s.Tests <= 0 || n != s.Tests, "statuses do not add up to tests")
+	refuse(s.Tests <= 0 || over || left != 0, "statuses do not add up to tests")
+
+	refuse(s.PlaceholderAnswer < 0 || s.Restarts < 0 || s.Seconds < 0, "negative count")
+	all := s.Summary.All
+	refuse(!possible(all) || !possibleSubset(s.Summary.Unambiguous, all) || !possibleSubset(s.Summary.NoErrorTests, all),
+		"impossible metrics")
+	// The self-check of a run fails without entries of both.
+	refuse(all.N <= 0 || s.Summary.Unambiguous.N <= 0, "no entries scored")
+	// A placeholder answer is scored as declined.
+	refuse(s.PlaceholderAnswer > all.Declined(), "more placeholder_answers than declined entries")
 
 	ad, err := adapter.Load(adaptersDir, s.Checker)
 	if err != nil {
@@ -155,6 +195,19 @@ func publishable(s *RunSummary, repo *repoFiles, adaptersDir string) error {
 		return errors.New("not publishable: " + strings.Join(why, ", "))
 	}
 	return nil
+}
+
+// possible reports whether scoring some entries can give c.
+func possible(c score.Counts) bool {
+	return c.Exact >= 0 && c.Exact <= c.Normalised && c.Normalised <= c.Covered && c.Covered <= c.N &&
+		c.TrivialMatches >= 0 && c.TrivialMatches <= c.Normalised
+}
+
+// possibleSubset reports whether c can count some of the entries all counts:
+// both c and the rest must be possible.
+func possibleSubset(c, all score.Counts) bool {
+	return possible(c) && possible(score.Counts{N: all.N - c.N, Covered: all.Covered - c.Covered, Exact: all.Exact - c.Exact,
+		Normalised: all.Normalised - c.Normalised, TrivialMatches: all.TrivialMatches - c.TrivialMatches})
 }
 
 // cmdPublishCheck fails unless every summary.json given may be published
@@ -183,48 +236,75 @@ func cmdPublishCheck(args []string) error {
 	return nil
 }
 
+// checkSummary decodes one summary.json strictly: it must hold exactly what
+// the harness would write for the values read from it, so that no field or
+// metric is missing, null, unknown, in another letter case or inconsistent
+// with another. Errors from reading and decoding can repeat the file's
+// bytes, so they are quoted.
 func checkSummary(path string, repo *repoFiles, adaptersDir string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return errors.New(safetext.Quote(err.Error()))
 	}
 	bad := func(err error) error { return fmt.Errorf("not publishable: %w", err) }
+	badDecode := func(err error) error { return bad(errors.New(safetext.Quote(err.Error()))) }
 	if err := checkKeys(b); err != nil {
-		return bad(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(b, &fields); err != nil {
-		return bad(err)
-	}
-	// encoding/json matches field names in any letter case; only the names
-	// as written are accepted.
-	known := summaryFields()
-	for k := range fields {
-		if !known[k] {
-			return bad(fmt.Errorf("unknown field %s", safetext.Quote(k)))
-		}
-	}
-	for _, k := range []string{"debug_only", "partial", "aborted"} {
-		if v, ok := fields[k]; !ok || string(v) == "null" {
-			return bad(fmt.Errorf("no %s field", k))
-		}
+		return badDecode(err)
 	}
 	var s RunSummary
 	if err := json.Unmarshal(b, &s); err != nil {
-		return bad(err)
+		return badDecode(err)
+	}
+	written, err := json.Marshal(&s)
+	if err != nil {
+		return badDecode(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(b, &got); err != nil {
+		return badDecode(err)
+	}
+	if err := json.Unmarshal(written, &want); err != nil {
+		return badDecode(err)
+	}
+	if d := firstDiff("summary.json", got, want); d != "" {
+		return bad(errors.New(d))
 	}
 	return publishable(&s, repo, adaptersDir)
 }
 
-// summaryFields are the JSON names of RunSummary.
-func summaryFields() map[string]bool {
-	m := map[string]bool{}
-	t := reflect.TypeFor[RunSummary]()
-	for i := range t.NumField() {
-		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
-		m[name] = true
+// firstDiff says where got, the decoded JSON at path at, differs from want,
+// or returns "".
+func firstDiff(at string, got, want any) string {
+	g, gok := got.(map[string]any)
+	w, wok := want.(map[string]any)
+	if !gok || !wok {
+		if reflect.DeepEqual(got, want) {
+			return ""
+		}
+		return safetext.Quote(at) + " is not what the harness writes"
 	}
-	return m
+	keys := slices.Collect(maps.Keys(w))
+	for k := range g {
+		if _, ok := w[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		p := at + "." + k
+		gv, gok := g[k]
+		wv, wok := w[k]
+		switch {
+		case !gok:
+			return "no field " + safetext.Quote(p)
+		case !wok:
+			return "unknown field " + safetext.Quote(p)
+		}
+		if d := firstDiff(p, gv, wv); d != "" {
+			return d
+		}
+	}
+	return ""
 }
 
 // checkKeys refuses data that is not one JSON value, or has an object with
