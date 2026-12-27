@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -89,39 +90,36 @@ func dirSHA256(dir string) (string, error) {
 
 // checkerVersion is the version to record: the pin for the tsgo row, else
 // adapter.toml's, else what --checker-version gave. A flag that contradicts
-// the repository is an error, and so is a name that moves: it does not say
-// which checker was measured.
+// the repository is an error, and so is a version that does not say which
+// checker was measured.
 func checkerVersion(ad *adapter.Adapter, l *lock.Lock, given string) (string, error) {
 	pinned := ad.Version
 	if ad.Name == tsgoAdapter {
 		pinned = l.Tag + " (" + l.Commit + ")"
 	}
-	for _, v := range []string{pinned, given} {
-		if movingName(v) {
-			return "", fmt.Errorf("run: checker version %s names a moving ref; give a release tag or commit", safetext.Quote(v))
-		}
-	}
+	v := pinned
 	switch {
 	case pinned != "" && given != "" && given != pinned:
 		return "", fmt.Errorf("run: --checker-version %q, but the repository pins %q", given, pinned)
-	case pinned != "":
-		return pinned, nil
-	case given != "" && !adapter.ValidVersion(given):
-		return "", fmt.Errorf("run: bad --checker-version %q", given)
+	case pinned == "":
+		v = given
 	}
-	return given, nil
+	if v != "" && !fixedVersion(v) {
+		return "", fmt.Errorf("run: bad checker version %s; give a release tag with a version number (v1.2.3) or a commit", safetext.Quote(v))
+	}
+	return v, nil
 }
 
-// movingName reports whether v is latest, main, master or HEAD, alone or as
-// the last part of a ref (refs/heads/main), in any letter case, with or
-// without a commit in parentheses after it.
-func movingName(v string) bool {
-	v, _, _ = strings.Cut(v, " ")
-	switch strings.ToLower(v[strings.LastIndexByte(v, '/')+1:]) {
-	case "latest", "main", "master", "head":
-		return true
-	}
-	return false
+// fixedVersionRE is a commit, or a release tag with a version number of at
+// least two parts, optionally after a name (release/ezno-0.0.23) and before a
+// semver suffix (-rc.1). Either may have a commit in parentheses after it.
+var fixedVersionRE = regexp.MustCompile(`^([0-9a-fA-F]{7,40}|([A-Za-z][A-Za-z0-9_.]*[/_-])*v?[0-9]+(\.[0-9]+)+([+-][A-Za-z0-9._+-]*)?)( \([0-9a-fA-F]{7,40}\))?$`)
+
+// fixedVersion reports whether v names a release or commit, not a branch or
+// another name that moves. A ref is taken only from refs/tags/.
+func fixedVersion(v string) bool {
+	v = strings.TrimPrefix(v, "refs/tags/")
+	return adapter.ValidVersion(v) && fixedVersionRE.MatchString(v) && !strings.HasPrefix(v, "refs/")
 }
 
 // testStatuses are the names `harness run` counts tests under.
@@ -157,19 +155,27 @@ func publishable(s *RunSummary, repo *repoFiles, adaptersDir string) error {
 	refuse(l.AnswersSHA256 == "" || s.AnswersSHA256 != l.AnswersSHA256, "answers_sha256 is not the pinned answers")
 	refuse(s.ParserVersion != parserVersion, "another parser_version")
 	refuse(s.Summary.NormaliserVersion != normalise.Version, "another normaliser_version")
-	n := 0
+	// left is compared before it is reduced, so no sum can overflow.
+	left, over := s.Tests, false
 	for name, c := range s.Statuses {
-		n += c
 		refuse(!slices.Contains(testStatuses, name), "unknown status "+safetext.Quote(name))
 		refuse(c < 0, "negative status count")
+		if c > left {
+			over = true
+		} else if c > 0 {
+			left -= c
+		}
 	}
-	refuse(s.Tests <= 0 || n != s.Tests, "statuses do not add up to tests")
+	refuse(s.Tests <= 0 || over || left != 0, "statuses do not add up to tests")
 
 	refuse(s.PlaceholderAnswer < 0 || s.Restarts < 0 || s.Seconds < 0, "negative count")
-	for _, c := range []score.Counts{s.Summary.All, s.Summary.Unambiguous, s.Summary.NoErrorTests} {
-		refuse(c.Exact < 0 || c.Exact > c.Normalised || c.Normalised > c.Covered || c.Covered > c.N ||
-			c.TrivialMatches < 0 || c.TrivialMatches > c.Normalised, "impossible metrics")
-	}
+	all := s.Summary.All
+	refuse(!possible(all) || !possibleSubset(s.Summary.Unambiguous, all) || !possibleSubset(s.Summary.NoErrorTests, all),
+		"impossible metrics")
+	// The self-check of a run fails without entries of both.
+	refuse(all.N <= 0 || s.Summary.Unambiguous.N <= 0, "no entries scored")
+	// A placeholder answer is scored as declined.
+	refuse(s.PlaceholderAnswer > all.Declined(), "more placeholder_answers than declined entries")
 
 	ad, err := adapter.Load(adaptersDir, s.Checker)
 	if err != nil {
@@ -189,6 +195,19 @@ func publishable(s *RunSummary, repo *repoFiles, adaptersDir string) error {
 		return errors.New("not publishable: " + strings.Join(why, ", "))
 	}
 	return nil
+}
+
+// possible reports whether scoring some entries can give c.
+func possible(c score.Counts) bool {
+	return c.Exact >= 0 && c.Exact <= c.Normalised && c.Normalised <= c.Covered && c.Covered <= c.N &&
+		c.TrivialMatches >= 0 && c.TrivialMatches <= c.Normalised
+}
+
+// possibleSubset reports whether c can count some of the entries all counts:
+// both c and the rest must be possible.
+func possibleSubset(c, all score.Counts) bool {
+	return possible(c) && possible(score.Counts{N: all.N - c.N, Covered: all.Covered - c.Covered, Exact: all.Exact - c.Exact,
+		Normalised: all.Normalised - c.Normalised, TrivialMatches: all.TrivialMatches - c.TrivialMatches})
 }
 
 // cmdPublishCheck fails unless every summary.json given may be published

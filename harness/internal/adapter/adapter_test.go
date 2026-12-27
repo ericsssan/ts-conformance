@@ -89,7 +89,7 @@ func TestCargoPin(t *testing.T) {
 	}
 	const (
 		toml = "[package]\nname = \"a\"\n\n[dependencies]\nc-d = \"=0.1.2\"\n\n[profile.release]\n"
-		lock = "[[package]]\nname = \"c-d\"\nversion = \"0.1.2\"\n"
+		lock = "[[package]]\nname = \"c-d\"\nversion = \"0.1.2\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
 		ver  = "version = \"1.0\"\n"
 		pin  = "cargo_pin = \"c-d 0.1.2\"\n"
 	)
@@ -106,6 +106,12 @@ func TestCargoPin(t *testing.T) {
 		"other section":   {ver + pin, strings.Replace(toml, "[dependencies]", "[dev-dependencies]", 1), lock, false},
 		"lock moved":      {ver + pin, toml, strings.Replace(lock, "0.1.2", "0.1.3", 1), false},
 		"no lock":         {ver + pin, toml, "", false},
+		"patched":         {ver + pin, toml + "[patch.crates-io]\nc-d = { path = \"x\" }\n", lock, false},
+		"patch key":       {ver + pin, "patch.crates-io.c-d.path = \"x\"\n" + toml, lock, false},
+		"replaced":        {ver + pin, toml + "[replace]\n", lock, false},
+		"path source":     {ver + pin, toml, "[[package]]\nname = \"c-d\"\nversion = \"0.1.2\"\n", false},
+		"git source":      {ver + pin, toml, strings.Replace(lock, "registry+", "git+", 1), false},
+		"second entry":    {ver + pin, toml, lock + "\n[[package]]\nname = \"c-d\"\nversion = \"0.2.0\"\n", false},
 		"no Cargo.toml":   {ver + pin, "", "", false},
 		"no Cargo at all": {ver, "", "", true},
 	} {

@@ -3,8 +3,8 @@
 ## Unreleased
 
 - The pinned lib files are mounted read-only at `/pinned-lib` in the container sandbox; `fetch` now checks them out (#43).
-- `publish-check` requires `summary.json` to hold exactly what `run` writes for its values, refuses unknown status names, negative counts and impossible metrics, and quotes the errors it gets from decoding a file (#43).
-- `run` and `publish-check` refuse a `checker_version` of `latest`, `main`, `master` or `HEAD`. `adapter.toml` gains `cargo_pin`, which ties ezno's `version` to its Cargo pin (#43).
+- `publish-check` requires `summary.json` to hold exactly what `run` writes for its values, refuses unknown status names, negative counts, status counts that do not add up and metrics that contradict each other, and quotes the errors it gets from decoding a file (#43).
+- `run` and `publish-check` require a `checker_version` to be a commit or a release tag with a version number. `adapter.toml` gains `cargo_pin`, which ties ezno's `version` to its Cargo pin (#43).
 - `publish-check` accepts only a complete run of the pinned inputs: `summary.json` records `lock_sha256`, `config_sha256`, `adapter_sha256`, `inputs_sha256` and `answers_sha256` (the last two recomputed from what the run scored), which are checked against the checkout with the adapter's image, repository and kind. A field name in another letter case and repeated keys are refused. It takes `--lock`, `--config` and `--adapters`; CI runs it on the tsgo run (#15).
 - `summary.json` records `checker_version` (`version` in `adapter.toml`, the pin for tsgo, else `run --checker-version`), it is printed with the numbers, and `publish-check` refuses a summary without it (#3).
 - No `summary.json` is written once a SIGTERM or SIGINT has arrived, and a signal during a container's `kill` and `rm` waits for them (#15).

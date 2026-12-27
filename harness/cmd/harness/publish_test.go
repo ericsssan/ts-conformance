@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,9 +48,18 @@ func publishRepo(t *testing.T) (dir string, flags []string, good *RunSummary) {
 	good = &RunSummary{Checker: "x", Repository: "https://github.com/o/r", Kind: "protocol", CheckerVersion: "v1.2.3",
 		LockSHA256: repo.lockSHA256, ConfigSHA256: repo.configSHA256, AdapterSHA256: sum,
 		InputsSHA256: l.InputsSHA256, AnswersSHA256: l.AnswersSHA256, Sandbox: "docker", Image: testImage, ImagePin: "digest",
-		Tag: l.Tag, Commit: l.Commit, ParserVersion: parserVersion, Summary: score.New(normalise.Normalise, normalise.Version).S,
+		Tag: l.Tag, Commit: l.Commit, ParserVersion: parserVersion, Summary: scored(nil),
 		Tests: 2, Statuses: map[string]int{"ok": 1, "crash": 1}, SelfCheckPassed: true}
 	return dir, flags, good
+}
+
+// scored is the summary of one string entry per answer (nil declines).
+func scored(answers ...*string) score.Summary {
+	sc := score.New(normalise.Normalise, normalise.Version)
+	for _, a := range answers {
+		sc.Add(&reference.Record{Type: "string"}, a)
+	}
+	return sc.S
 }
 
 func writeFile(t *testing.T, path, data string) {
@@ -188,15 +198,12 @@ func TestPublishCheckRepoChanged(t *testing.T) {
 // and the metrics of a real run, with and without answers, are accepted.
 func TestPublishCheckSummary(t *testing.T) {
 	_, flags, good := publishRepo(t)
-	sc := score.New(normalise.Normalise, normalise.Version)
-	for _, a := range []string{"string", "number"} {
-		sc.Add(&reference.Record{Type: "string"}, &a)
-	}
-	sc.Add(&reference.Record{Type: "string"}, nil)
-	for name, m := range map[string]score.Summary{"no answers": good.Summary, "answers": sc.S} {
+	right, wrong := "string", "number"
+	// Without answers, then with them: the edits below need the second.
+	for i, m := range []score.Summary{good.Summary, scored(&right, &wrong, nil)} {
 		good.Summary = m
 		if err := publishCheck(t, flags, marshal(t, good)); err != nil {
-			t.Errorf("%s: %v", name, err)
+			t.Errorf("summary %d: %v", i, err)
 		}
 	}
 	js := marshal(t, good)
@@ -250,9 +257,29 @@ func TestPublishCheckSummary(t *testing.T) {
 		"negative n alone": {N: -1},
 		"negative exact":   {N: 1, Exact: -1},
 		"negative trivial": {N: 1, TrivialMatches: -1},
+		"all zero":         {},
 	} {
 		bad := *good
-		bad.Summary.NoErrorTests = c
+		bad.Summary.All, bad.Summary.Unambiguous, bad.Summary.NoErrorTests = c, c, c
+		if publishCheck(t, flags, marshal(t, &bad)) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// good.Summary.All is 3 entries, 2 covered, 1 exact and normalised.
+	for name, change := range map[string]func(s *RunSummary){
+		"subset n over":     func(s *RunSummary) { s.Summary.Unambiguous.N = 4 },
+		"subset exact over": func(s *RunSummary) { s.Summary.NoErrorTests = score.Counts{N: 3, Covered: 2, Exact: 2, Normalised: 2} },
+		"rest impossible": func(s *RunSummary) {
+			s.Summary.NoErrorTests = score.Counts{N: 3, Covered: 1, Exact: 1, Normalised: 1, TrivialMatches: 1}
+		},
+		"no unambiguous": func(s *RunSummary) { s.Summary.Unambiguous = score.Counts{} },
+		"placeholders":   func(s *RunSummary) { s.PlaceholderAnswer = 2 },
+		"wrapping statuses": func(s *RunSummary) {
+			s.Statuses = map[string]int{"ok": math.MaxInt, "crash": math.MaxInt, "timeout": 4}
+		},
+	} {
+		bad := *good
+		change(&bad)
 		if publishCheck(t, flags, marshal(t, &bad)) == nil {
 			t.Errorf("%s: accepted", name)
 		}
@@ -306,7 +333,7 @@ func TestCheckerVersion(t *testing.T) {
 		ok                        bool
 	}{
 		{"x", "", "", "", true},
-		{"x", "", "v2", "v2", true},
+		{"x", "", "v2.0", "v2.0", true},
 		{"x", "", "-v", "", false},
 		{"pinned", "1.0", "", "1.0", true},
 		{"pinned", "1.0", "2.0", "", false},
@@ -318,10 +345,31 @@ func TestCheckerVersion(t *testing.T) {
 		{"x", "", "master", "", false},
 		{"x", "", "refs/heads/main", "", false},
 		{"x", "", "main (abc1234)", "", false},
-		{"pinned", "latest", "", "", false},
+		{"x", "", "main/", "", false},
+		{"x", "", "refs/heads/main/", "", false},
+		{"x", "", " main", "", false},
+		{"x", "", "main\n", "", false},
+		{"x", "", "nightly", "", false},
+		{"x", "", "canary", "", false},
+		{"x", "", "stable", "", false},
+		{"x", "", "trunk", "", false},
+		{"x", "", "dev", "", false},
+		{"x", "", "v0", "", false},
+		{"x", "", "v0 (main)", "", false},
+		{"x", "", "v2", "", false},
+		{"x", "", "v1.x", "", false},
+		{"x", "", "1.0\n", "", false},
+		{"x", "", "v1.0 ", "", false},
+		{"x", "", "refs/heads/release-1.0", "", false},
+		{"x", "", "refs/tags/refs/heads/release-1.0", "", false},
+		{"x", "", "v1.0/main", "", false},
 		{"x", "", "release/ezno-0.0.23 (f270633a)", "release/ezno-0.0.23 (f270633a)", true},
-		{"x", "", "mainline-1.0", "mainline-1.0", true},
+		{"x", "", "refs/tags/v7.0.2", "refs/tags/v7.0.2", true},
+		{"x", "", "v1.2.3-rc.1", "v1.2.3-rc.1", true},
+		{"x", "", "7.0.0-dev.20260101.1", "7.0.0-dev.20260101.1", true},
 		{"x", "", "0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef01234567", true},
+		{"x", "", "abc1234", "abc1234", true},
+		{"pinned", "latest", "", "", false},
 	} {
 		got, err := checkerVersion(&adapter.Adapter{Name: tc.name, Version: tc.pinned}, repo.lock, tc.given)
 		if got != tc.want || (err == nil) != tc.ok {

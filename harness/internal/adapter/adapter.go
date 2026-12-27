@@ -94,6 +94,11 @@ func Load(adaptersDir, name string) (*Adapter, error) {
 
 var cargoPinRE = regexp.MustCompile(`^([A-Za-z0-9_-]+) ([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)$`)
 
+// overrideRE finds a patch or replace table or key in Cargo.toml.
+var overrideRE = regexp.MustCompile(`(?m)^[ \t]*(\[[ \t]*)*["']?(patch|replace)\b`)
+
+const cratesIO = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+
 // checkCargoPin holds Version to the Cargo pin of the checker: Cargo.toml
 // must require exactly the version cargo_pin names and Cargo.lock must lock
 // it, so the pin cannot move while adapter.toml keeps the old version.
@@ -125,7 +130,13 @@ func (a *Adapter) checkCargoPin() error {
 	if !slices.Contains(strings.Split(deps, "\n"), m[1]+` = "=`+m[2]+`"`) {
 		return fmt.Errorf("adapter.toml: cargo_pin %q is not what Cargo.toml requires", a.CargoPin)
 	}
-	if !strings.Contains(string(lock), "\nname = \""+m[1]+"\"\nversion = \""+m[2]+"\"\n") {
+	// A patch or replace section builds other source under the same pin.
+	if overrideRE.Match(toml) {
+		return fmt.Errorf("adapter.toml: cargo_pin does not hold with [patch] or [replace] in Cargo.toml")
+	}
+	// One locked crate of that name, from crates.io.
+	name := "\nname = \"" + m[1] + "\"\n"
+	if strings.Count(string(lock), name) != 1 || !strings.Contains(string(lock), name+"version = \""+m[2]+"\"\n"+cratesIO) {
 		return fmt.Errorf("adapter.toml: cargo_pin %q is not what Cargo.lock locks", a.CargoPin)
 	}
 	return nil
