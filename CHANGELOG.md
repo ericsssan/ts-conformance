@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A span list line without an id, text or two valid spans is refused at startup. A `reference` or `selfcheck --out` run without `--filter` that fails removes the files it wrote (#36).
+- A span list line without an id, text or two valid spans is refused at startup. A `reference` or `selfcheck --out` run without `--filter` that fails removes `types/`, `tests/`, `queries/` and `counts.json` from the output directory, and the directory only if the run created it and it is empty; `--filter` runs keep their files. A second run on the same output directory is refused while one holds it (#36).
 - The pinned lib files are mounted read-only at `/pinned-lib` in the container sandbox; `fetch` now checks them out (#43).
 - `publish-check` requires `summary.json` to hold exactly what `run` writes for its values, refuses unknown status names, negative counts, status counts that do not add up and metrics that contradict each other, and quotes the errors it gets from decoding a file (#43).
 - `run` and `publish-check` require a `checker_version` to be a commit or a release tag with a version number. `adapter.toml` gains `cargo_pin`, which ties ezno's `version` to its Cargo pin (#43).

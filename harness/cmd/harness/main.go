@@ -198,42 +198,88 @@ func checkSpanList(commit string, applied []string) error {
 		len(dead), strings.Join(dead[:min(len(dead), 10)], ", "))
 }
 
-// writeOutput runs write, which fills dir. dir must not exist or be empty.
-// If write fails, what it left there is removed, so the files of a failed
+// claimName marks an output directory as one run's while it writes there.
+const claimName = ".harness-claim"
+
+// outputNames is everything reference and selfcheck write into --out.
+var outputNames = []string{"types", "tests", "queries", "counts.json"}
+
+// writeOutput claims dir, which must not exist or be empty, and runs write,
+// which fills the directory it is given: dir with its symlinks resolved. If
+// write fails, outputNames are removed from it, so the files of a failed
 // reference cannot be taken for good ones; a partial (--filter) run is for
 // debugging and keeps them.
-func writeOutput(dir string, partial bool, write func() error) (err error) {
-	_, statErr := os.Lstat(dir)
-	created := errors.Is(statErr, fs.ErrNotExist)
-	if err := emptyDir(dir); err != nil {
+func writeOutput(dir string, partial bool, write func(dir string) error) (err error) {
+	dir, created, err := claimDir(dir)
+	if err != nil {
 		return err
 	}
-	// emptyDir passes what it cannot list, such as a file; nothing there may
-	// be removed.
-	if !created {
-		if _, err := os.ReadDir(dir); err != nil {
-			return err
-		}
-	}
 	defer func() {
-		if err == nil || partial {
-			return
+		failed := err != nil && !partial
+		if failed {
+			if rmErr := discard(dir); rmErr != nil {
+				err = errors.Join(err, fmt.Errorf("removing the output of the failed run: %w", rmErr))
+			}
 		}
-		if rmErr := discard(dir, created); rmErr != nil {
-			err = errors.Join(err, fmt.Errorf("removing the output of the failed run: %w", rmErr))
+		// The claim goes last, so no other run starts during the removal.
+		if rmErr := os.Remove(filepath.Join(dir, claimName)); rmErr != nil {
+			err = errors.Join(err, rmErr)
+		}
+		if failed && created {
+			// Not empty means someone else put something there.
+			if rmErr := os.Remove(dir); rmErr != nil && !errors.Is(rmErr, fs.ErrExist) {
+				err = errors.Join(err, rmErr)
+			}
 		}
 	}()
-	return write()
+	return write(dir)
 }
 
-// discard removes dir if the run created it, and otherwise only its contents.
-func discard(dir string, created bool) error {
-	if created {
-		return os.RemoveAll(dir)
+// claimDir creates dir if needed and claims it for this run. It returns the
+// directory to write, with symlinks resolved once, so that a link repointed
+// later redirects neither the writes nor the removal.
+func claimDir(dir string) (resolved string, created bool, err error) {
+	// The writers clean their paths, so what is checked must be clean too:
+	// "x/missing/.." cannot be listed, but writes to x.
+	dir = filepath.Clean(dir)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", false, err
 	}
-	ents, err := os.ReadDir(dir)
-	for _, e := range ents {
-		err = errors.Join(err, os.RemoveAll(filepath.Join(dir, e.Name())))
+	switch err := os.Mkdir(dir, 0o755); {
+	case err == nil:
+		created = true
+	case !errors.Is(err, fs.ErrExist):
+		return "", false, err
+	}
+	if resolved, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", false, err
+	}
+	if err := emptyDir(resolved); err != nil {
+		return "", false, err
+	}
+	claim := filepath.Join(resolved, claimName)
+	f, err := os.OpenFile(claim, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return "", false, fmt.Errorf("%s: another run is writing there; if none is, delete %s", dir, claim)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	// List again: another run may have finished since the first look.
+	ents, err := os.ReadDir(resolved)
+	if err == nil && len(ents) > 1 {
+		err = fmt.Errorf("%s is not empty", dir)
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", false, errors.Join(err, os.Remove(claim))
+	}
+	return resolved, created, nil
+}
+
+// discard removes what a run writes into dir, and nothing else.
+func discard(dir string) (err error) {
+	for _, name := range outputNames {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(dir, name)))
 	}
 	return err
 }
@@ -261,7 +307,10 @@ func cmdReference(args []string) error {
 	if err != nil {
 		return err
 	}
-	return writeOutput(c.out, c.filter != "", func() error { return writeReference(c, co) })
+	return writeOutput(c.out, c.filter != "", func(dir string) error {
+		c.out = dir
+		return writeReference(c, co)
+	})
 }
 
 func writeReference(c *common, co *corpus.Corpus) error {
@@ -356,7 +405,10 @@ func cmdSelfcheck(args []string) error {
 	if c.out == "" {
 		return selfcheck(c, co)
 	}
-	return writeOutput(c.out, c.filter != "", func() error { return selfcheck(c, co) })
+	return writeOutput(c.out, c.filter != "", func(dir string) error {
+		c.out = dir
+		return selfcheck(c, co)
+	})
 }
 
 // selfcheck scores the reference against itself, writing it to c.out if set.
