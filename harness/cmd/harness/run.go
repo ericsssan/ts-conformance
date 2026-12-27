@@ -664,7 +664,11 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 			err, running = fmt.Errorf("killed after %v", toolTimeout), false
 		case <-tick.C:
 			// The output mount has no size limit of its own.
-			if full := checkSize(b.dir, maxOutputTotal, maxOutputEntries); full != nil {
+			full := checkSize(b.dir, maxOutputTotal, maxOutputEntries)
+			if full == nil {
+				full = checkFree(b.dir, minFreeBytes)
+			}
+			if full != nil {
 				c.Kill(cmd)
 				<-done
 				logTool(ad.Name, outBuf.b)
@@ -677,13 +681,13 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	if oom {
 		logf("harness run: " + ad.Name + " had a process killed for memory")
 	}
+	// Directories the tool made below the suite ones belong to its user, so
+	// the harness may not be able to remove them later. No container may run
+	// after accept has checked the output.
+	removeAsContainer(c)
 	if err := b.accept(ad, err); err != nil {
-		removeAsContainer(c)
 		return fail(err)
 	}
-	// Directories the tool made below the suite ones belong to its user, so
-	// the harness may not be able to remove them later.
-	removeAsContainer(c)
 	return b, nil
 }
 
@@ -766,7 +770,22 @@ const (
 	maxOutputFile    = 64 << 20
 	maxOutputTotal   = 1 << 30
 	maxOutputEntries = 200_000
+	// The walk cannot see a deleted file the tool still holds open, so a run
+	// also stops before the output's filesystem fills up.
+	minFreeBytes = 2 << 30
 )
+
+// checkFree fails when dir's filesystem has less than min bytes available.
+func checkFree(dir string, min uint64) error {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return quoted(err)
+	}
+	if free := uint64(st.Bavail) * uint64(st.Bsize); free < min {
+		return fmt.Errorf("run: %d bytes free on the output filesystem, need %d", free, min)
+	}
+	return nil
+}
 
 // quoted makes an error safe to print: file names in a tool's output are
 // its own choice.

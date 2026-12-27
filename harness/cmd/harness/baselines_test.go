@@ -67,6 +67,12 @@ func TestOutputLimits(t *testing.T) {
 	if checkSize(dir, 3, 2) == nil || checkSize(dir, 4, 1) == nil {
 		t.Error("over the cap accepted")
 	}
+	if err := checkFree(dir, 0); err != nil {
+		t.Error(err)
+	}
+	if checkFree(dir, 1<<62) == nil {
+		t.Error("a full filesystem accepted")
+	}
 }
 
 // TestOutputErrorsQuoted: a file name the tool chose never reaches the
