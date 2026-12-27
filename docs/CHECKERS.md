@@ -1,6 +1,8 @@
 # Checker survey
 
-Research notes behind [DESIGN.md](DESIGN.md): how the reference (TypeScript 7) produces its type baselines, and which other checkers can report a type per expression. Gathered in December 2026 from each project's public repository. Projects are listed alphabetically. Corrections from maintainers are welcome and take precedence over these notes.
+> **Disclaimer.** ts-conformance is an independent project. Apart from ez-checker (see the disclosure below), it is not affiliated with or endorsed by the authors of the checkers listed here. The adapters are written by this project and may be wrong, or use a checker differently than its authors would. A score measures agreement with the official TypeScript tests, through these adapters, at the pinned versions; it is not a judgment of a checker's overall quality. Maintainers and users are welcome to criticise, correct or ask for changes through an [issue](https://github.com/ericsssan/ts-conformance/issues) or pull request.
+
+Research notes behind [DESIGN.md](DESIGN.md): how the reference (TypeScript 7) produces its type baselines, and which other checkers can report a type per expression. Gathered in December 2026 from each project's public repository. Projects are listed alphabetically. Corrections are welcome; those from maintainers take precedence over these notes.
 
 Disclosure: the person who started ts-conformance also maintains ez-checker. That is the reason this document states, for every project, what it *cannot* be fairly compared on, and the reason ez-checker gets no special treatment in the harness.
 
