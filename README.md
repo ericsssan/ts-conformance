@@ -16,7 +16,7 @@ Results will be refreshed weekly by CI against a pinned TypeScript release and p
 
 ## Status
 
-**Building M1.** The harness can fetch the pinned corpus, parse tsgo's `.types` baselines into tier 1 reference records and run the tier 1 self-check. The pinned tsgo can also be run through the adapter protocol as a [reference row](adapters/tsgo/README.md), which CI does. No checker is scored yet, and there are no results.
+**Building M1.** The harness can fetch the pinned corpus, parse tsgo's `.types` baselines into tier 1 reference records and run the tier 1 self-check. The pinned tsgo can also be run through the adapter protocol as a [reference row](adapters/tsgo/README.md), which CI does. CI also builds and tests the [Ezno adapter](adapters/ezno/README.md). No checker is scored yet, and there are no results.
 
 ```sh
 go build -o harness/harness ./harness/cmd/harness

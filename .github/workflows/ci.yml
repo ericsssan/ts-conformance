@@ -107,3 +107,16 @@ jobs:
           docker pull "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/tsgo/adapter.toml)"
           "$RUNNER_TEMP/dumper/harness" run --adapter tsgo --build "$RUNNER_TEMP/dumper/adapter" \
             --sandbox container --runtime docker --out "$RUNNER_TEMP/tsgo"
+
+  # The Ezno adapter (DESIGN.md 3): builds it and its checker in containers
+  # and runs its tests. It is not run over the corpus, so no figures of the
+  # checker are logged or uploaded (issue #2).
+  ezno:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build and test the adapter
+        run: adapters/ezno/build.sh docker "$RUNNER_TEMP/ezno-build"
