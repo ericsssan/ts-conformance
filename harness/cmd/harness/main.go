@@ -18,6 +18,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,12 +181,61 @@ func build(c *common, co *corpus.Corpus, out *reference.Outputs) (*Counts, error
 	}
 	// A filtered build does not see every record.
 	if c.filter == "" {
-		if dead := reference.UnappliedSpanCorrections(l.Commit, counts.Total.AppliedCorrections); len(dead) > 0 {
-			return nil, fmt.Errorf("%d listed span corrections match no record (unknown id, or wrong text or old span), first: %s",
-				len(dead), strings.Join(dead[:min(len(dead), 10)], ", "))
+		if err := checkSpanList(l.Commit, counts.Total.AppliedCorrections); err != nil {
+			return nil, err
 		}
 	}
 	return counts, nil
+}
+
+// checkSpanList fails if a listed span correction is not among applied.
+func checkSpanList(commit string, applied []string) error {
+	dead := reference.UnappliedSpanCorrections(commit, applied)
+	if len(dead) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d listed span corrections match no record (unknown id, or wrong text or old span), first: %s",
+		len(dead), strings.Join(dead[:min(len(dead), 10)], ", "))
+}
+
+// writeOutput runs write, which fills dir. dir must not exist or be empty.
+// If write fails, what it left there is removed, so the files of a failed
+// reference cannot be taken for good ones; a partial (--filter) run is for
+// debugging and keeps them.
+func writeOutput(dir string, partial bool, write func() error) (err error) {
+	_, statErr := os.Lstat(dir)
+	created := errors.Is(statErr, fs.ErrNotExist)
+	if err := emptyDir(dir); err != nil {
+		return err
+	}
+	// emptyDir passes what it cannot list, such as a file; nothing there may
+	// be removed.
+	if !created {
+		if _, err := os.ReadDir(dir); err != nil {
+			return err
+		}
+	}
+	defer func() {
+		if err == nil || partial {
+			return
+		}
+		if rmErr := discard(dir, created); rmErr != nil {
+			err = errors.Join(err, fmt.Errorf("removing the output of the failed run: %w", rmErr))
+		}
+	}()
+	return write()
+}
+
+// discard removes dir if the run created it, and otherwise only its contents.
+func discard(dir string, created bool) error {
+	if created {
+		return os.RemoveAll(dir)
+	}
+	ents, err := os.ReadDir(dir)
+	for _, e := range ents {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(dir, e.Name())))
+	}
+	return err
 }
 
 func emptyDir(dir string) error {
@@ -211,9 +261,10 @@ func cmdReference(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := emptyDir(c.out); err != nil {
-		return err
-	}
+	return writeOutput(c.out, c.filter != "", func() error { return writeReference(c, co) })
+}
+
+func writeReference(c *common, co *corpus.Corpus) error {
 	d := reference.DirSink(c.out)
 	counts, err := build(c, co, &reference.Outputs{Answers: d, Inputs: d})
 	if err != nil {
@@ -302,12 +353,17 @@ func cmdSelfcheck(args []string) error {
 	if err != nil {
 		return err
 	}
+	if c.out == "" {
+		return selfcheck(c, co)
+	}
+	return writeOutput(c.out, c.filter != "", func() error { return selfcheck(c, co) })
+}
+
+// selfcheck scores the reference against itself, writing it to c.out if set.
+func selfcheck(c *common, co *corpus.Corpus) error {
 	out := &reference.Outputs{}
 	var next reference.Sink
 	if c.out != "" {
-		if err := emptyDir(c.out); err != nil {
-			return err
-		}
 		next = reference.DirSink(c.out)
 		out.Inputs = next
 	}

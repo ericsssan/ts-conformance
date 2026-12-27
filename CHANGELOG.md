@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A span list line without an id, text or two valid spans is refused at startup. A `reference` or `selfcheck --out` run without `--filter` that fails removes the files it wrote (#36).
 - The pinned lib files are mounted read-only at `/pinned-lib` in the container sandbox; `fetch` now checks them out (#43).
 - `publish-check` requires `summary.json` to hold exactly what `run` writes for its values, refuses unknown status names, negative counts, status counts that do not add up and metrics that contradict each other, and quotes the errors it gets from decoding a file (#43).
 - `run` and `publish-check` require a `checker_version` to be a commit or a release tag with a version number. `adapter.toml` gains `cargo_pin`, which ties ezno's `version` to its Cargo pin (#43).
@@ -21,7 +22,7 @@
 - `// @link` directives are sent as symlinks. Reference parser version 5 uses dumper offsets for 12 more entries. Both reference archive hashes change (#2).
 - `stdout_line_bytes` is 16 MiB (was 1 MiB): a reply is one line, and the reference replies of five tests are longer than 1 MiB (#2).
 - The span audit covers cases with embedded project configs, `tests/lib` fixtures and `@link` (#2).
-- A reference build without `--filter` fails if a listed span correction matches no record (#34).
+- A reference build without `--filter` at the commit the span list was verified at fails if a listed correction matches no record (#34).
 - Reference parser version 4 uses verified dumper offsets for 1,696 ambiguous entries, which stay flagged ambiguous. Both reference archive hashes change (#31).
 - Reference parser version 3 uses verified dumper offsets for 23 reference spans. Both reference archive hashes change (#31).
 - Add a manual Tier 2 span audit for the pinned TypeScript 7.0.2 compiler. It compares rendered baselines byte for byte, checks span nesting, and compares unambiguous Tier 1 anchors (#2).

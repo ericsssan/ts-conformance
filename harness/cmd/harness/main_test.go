@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -116,5 +117,111 @@ func TestBuildRejectsUnappliedSpanCorrections(t *testing.T) {
 	c.filter = "a.types"
 	if _, err := build(c, &corpus.Corpus{}, &reference.Outputs{}); err != nil {
 		t.Fatalf("filtered build: %v", err)
+	}
+}
+
+func TestCheckSpanList(t *testing.T) {
+	l, err := lock.Load("../../../corpus.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := reference.UnappliedSpanCorrections(l.Commit, nil)
+	if err := checkSpanList(l.Commit, all); err != nil {
+		t.Errorf("all applied: %v", err)
+	}
+	// A single unmatched line is enough to fail.
+	if err := checkSpanList(l.Commit, all[1:]); err == nil || !strings.Contains(err.Error(), "1 listed") || !strings.Contains(err.Error(), all[0]) {
+		t.Errorf("one unapplied: %v", err)
+	}
+}
+
+// The fixture corpus matches no listed span, so a full build writes its files
+// and then fails; a filtered one skips that check.
+func TestFailedRunRemovesOutput(t *testing.T) {
+	l, err := lock.Load("../../../corpus.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Suites, l.Layout = []string{"compiler"}, lock.LayoutPromoted
+	co := &corpus.Corpus{Lock: l, MainDir: t.TempDir(), TestsDir: t.TempDir()}
+	p := co.SuitePaths("compiler")
+	for from, to := range map[string]string{"testdata/fixture/baselines": p.BaselineDir, "testdata/fixture": p.TestsRoot} {
+		if err := os.CopyFS(to, os.DirFS(from)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, run := range map[string]func(*common, *corpus.Corpus) error{"reference": writeReference, "selfcheck": selfcheck} {
+		for _, exists := range []bool{false, true} {
+			dir := filepath.Join(t.TempDir(), "out")
+			if exists {
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := &common{lock: l, out: dir}
+			wrote := false
+			err := writeOutput(dir, false, func() error {
+				err := run(c, co)
+				ents, _ := os.ReadDir(dir)
+				wrote = len(ents) > 0
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), "match no record") || !wrote {
+				t.Fatalf("%s: wrote %v, error %v", name, wrote, err)
+			}
+			ents, err := os.ReadDir(dir)
+			if exists && (err != nil || len(ents) != 0) {
+				t.Errorf("%s: existing directory: %d entries left, %v", name, len(ents), err)
+			}
+			if !exists && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s: created directory is still there: %v", name, err)
+			}
+		}
+	}
+}
+
+func TestWriteOutput(t *testing.T) {
+	failed := errors.New("failed")
+	writeFail := func(dir string) func() error {
+		return func() error {
+			if err := reference.DirSink(dir).Put("a/b", []byte("x")); err != nil {
+				return err
+			}
+			return failed
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "partial")
+	if err := writeOutput(dir, true, writeFail(dir)); !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a", "b")); err != nil {
+		t.Errorf("partial run: %v", err)
+	}
+	// What was there before is never removed: a directory that is not
+	// empty, a file, or a link to nothing.
+	file := filepath.Join(dir, "a", "b")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(dir, "none"), link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, file, link} {
+		if err := writeOutput(path, false, func() error { return failed }); err == nil {
+			t.Errorf("%s: no error", path)
+		}
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	// A link to an empty directory stays; only what was written goes.
+	target := t.TempDir()
+	linked := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(target, linked); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOutput(linked, false, writeFail(linked)); !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	if ents, err := os.ReadDir(linked); err != nil || len(ents) != 0 {
+		t.Errorf("linked directory: %d entries left, %v", len(ents), err)
 	}
 }

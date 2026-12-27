@@ -2,6 +2,7 @@ package reference
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -96,5 +97,68 @@ func TestUnappliedSpanCorrections(t *testing.T) {
 	}
 	if dead := UnappliedSpanCorrections("", nil); len(dead) != 0 {
 		t.Errorf("%d unapplied without the pin", len(dead))
+	}
+}
+
+func TestAddSpanList(t *testing.T) {
+	const good = `{"id":"a","text":"x","old":[0,1],"new":[2,3]}`
+	m := map[string]spanCorrection{}
+	if err := addSpanList(m, []byte(good+"\n")); err != nil || m["a"] != (spanCorrection{"x", Span{0, 1}, Span{2, 3}}) {
+		t.Fatalf("%v %+v", err, m)
+	}
+	for _, bad := range []string{
+		`"new":[2,3]` + "=>" + `"new":[]`,
+		`,"new":[2,3]` + "=>",
+		`"new":[2,3]` + "=>" + `"new":[2]`,
+		`"new":[2,3]` + "=>" + `"new":[2,3,4]`,
+		`"new":[2,3]` + "=>" + `"new":[null,3]`,
+		`"new":[2,3]` + "=>" + `"new":[3,2]`,
+		`"new":[2,3]` + "=>" + `"new":[2,2]`,
+		`"new":[2,3]` + "=>" + `"new":[-1,3]`,
+		`"old":[0,1]` + "=>" + `"old":[1,0]`,
+		`,"old":[0,1]` + "=>",
+		`"id":"a",` + "=>",
+		`"text":"x",` + "=>",
+	} {
+		from, to, _ := strings.Cut(bad, "=>")
+		line := strings.Replace(good, from, to, 1)
+		m := map[string]spanCorrection{}
+		if err := addSpanList(m, []byte(line)); err == nil || len(m) != 0 {
+			t.Errorf("%s: accepted %+v", line, m)
+		}
+	}
+	if err := addSpanList(map[string]spanCorrection{}, []byte(good+good)); err == nil {
+		t.Error("duplicate id accepted")
+	}
+}
+
+// The ids of the corrected records reach the totals the span list is checked
+// against, from every baseline and suite.
+func TestAppliedCorrectionsCollected(t *testing.T) {
+	dir := t.TempDir()
+	var want []string
+	for _, name := range []string{"collectA", "collectB"} {
+		id := "compiler/" + name + "#" + name + ".ts#0"
+		spanCorrections[id] = spanCorrection{"x", Span{0, 1}, Span{3, 4}}
+		defer delete(spanCorrections, id)
+		want = append(want, id)
+		for file, text := range map[string]string{
+			name + ".ts":    "x; x;\n",
+			name + ".types": "//// [" + name + ".ts] ////\n\n=== " + name + ".ts ===\nx; x;\n>x : any\n",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	c, err := BuildSuite("compiler", dir, dir, &Outputs{ReferenceCommit: spanCorrectionCommit}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := &SuiteCounts{}
+	total.Add(c)
+	total.Add(c)
+	if !slices.Equal(c.AppliedCorrections, want) || !slices.Equal(total.AppliedCorrections, append(slices.Clone(want), want...)) {
+		t.Fatalf("suite %v, total %v", c.AppliedCorrections, total.AppliedCorrections)
 	}
 }

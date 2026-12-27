@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 )
@@ -54,23 +55,49 @@ type spanCorrection struct {
 var ambiguousSpans []byte
 
 func init() {
-	d := json.NewDecoder(bytes.NewReader(ambiguousSpans))
+	if err := addSpanList(spanCorrections, ambiguousSpans); err != nil {
+		panic("ambiguous_spans.jsonl: " + err.Error())
+	}
+}
+
+// addSpanList adds the lines of a span list to m. It refuses a line without
+// an id or text, with a repeated id, or with a span that is not two values
+// with 0 <= start < end.
+func addSpanList(m map[string]spanCorrection, list []byte) error {
+	d := json.NewDecoder(bytes.NewReader(list))
 	d.DisallowUnknownFields()
 	for {
 		var e struct {
 			ID, Text string
-			Old, New [2]int
+			// Slices of pointers: an array would zero a missing value and
+			// drop an extra one, and a null would read as 0.
+			Old, New []*int
 		}
 		if err := d.Decode(&e); err == io.EOF {
-			return
+			return nil
 		} else if err != nil {
-			panic("ambiguous_spans.jsonl: " + err.Error())
+			return err
 		}
-		if _, dup := spanCorrections[e.ID]; dup {
-			panic("ambiguous_spans.jsonl: duplicate " + e.ID)
+		if e.ID == "" || e.Text == "" {
+			return fmt.Errorf("line with no id or text (id %q)", e.ID)
 		}
-		spanCorrections[e.ID] = spanCorrection{e.Text, Span{e.Old[0], e.Old[1]}, Span{e.New[0], e.New[1]}}
+		if _, dup := m[e.ID]; dup {
+			return fmt.Errorf("duplicate %s", e.ID)
+		}
+		old, okOld := listSpan(e.Old)
+		corrected, okNew := listSpan(e.New)
+		if !okOld || !okNew {
+			return fmt.Errorf("%s: old and new must each be [start, end] with 0 <= start < end", e.ID)
+		}
+		m[e.ID] = spanCorrection{e.Text, old, corrected}
 	}
+}
+
+func listSpan(v []*int) (Span, bool) {
+	if len(v) != 2 || v[0] == nil || v[1] == nil || *v[0] < 0 || *v[0] >= *v[1] {
+		return Span{}, false
+	}
+	return Span{*v[0], *v[1]}, true
 }
 
 // ApplySpanCorrections uses verified dumper offsets for specific reference
