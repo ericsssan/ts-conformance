@@ -1,19 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
 	"github.com/ericsssan/ts-conformance/harness/internal/config"
@@ -47,9 +52,11 @@ type RunSummary struct {
 	Statuses          map[string]int `json:"statuses"`
 	PlaceholderAnswer int            `json:"placeholder_answers"`
 	Restarts          int            `json:"restarts"`
-	Aborted           string         `json:"aborted,omitempty"`
-	Partial           bool           `json:"partial,omitempty"`
-	Seconds           int64          `json:"seconds"`
+	Aborted           string         `json:"aborted"`
+	Partial           bool           `json:"partial"`
+	// SelfCheckPassed is false when the harness check of this run failed.
+	SelfCheckPassed bool  `json:"selfcheck_passed"`
+	Seconds         int64 `json:"seconds"`
 }
 
 // tsgoAdapter is the reference row that runs the pinned compiler through the
@@ -404,8 +411,15 @@ func cmdRun(args []string) error {
 	if ad.Name == tsgoAdapter {
 		fails = append(fails, protocolSelfCheckFailures(sum.Summary, counts.Total.Unanchored, l.SelfCheck, counts.Partial)...)
 	}
+	return writeRun(out, sum, res, counts, fails)
+}
+
+// writeRun records the outcome of the harness self-check, writes the run's
+// files and returns the error that fails the run, if any.
+func writeRun(out string, sum *RunSummary, res *SelfCheck, counts *Counts, fails []string) error {
 	res.Partial = counts.Partial
 	res.Pass = len(fails) == 0 && !counts.Partial
+	sum.SelfCheckPassed = len(fails) == 0
 	if err := writeJSON(filepath.Join(out, "summary.json"), sum); err != nil {
 		return err
 	}
@@ -427,9 +441,6 @@ func cmdRun(args []string) error {
 	return nil
 }
 
-// onSignal runs cleanup and exits 128+signal (130 on SIGINT, 143 on
-// SIGTERM) when one of them arrives, since os.Exit skips deferred cleanup.
-// The returned func stops watching.
 // adapterPaths returns {build} and PATH for the adapter: host paths in
 // local mode, the /adapter mount in a container (pinned or not).
 func adapterPaths(sb runner.Sandbox, buildDir string) (build, path string) {
@@ -439,20 +450,35 @@ func adapterPaths(sb runner.Sandbox, buildDir string) (build, path string) {
 	return "/adapter", "/adapter/bin:/usr/local/bin:/usr/bin:/bin"
 }
 
+// onSignal runs cleanup and exits 128+signal (130 on SIGINT, 143 on
+// SIGTERM) when one of them arrives, since os.Exit skips deferred cleanup.
+// The returned func stops watching. If a signal has arrived it never
+// returns, so the caller cannot end the process before cleanup is done.
 func onSignal(cleanup func()) func() {
 	sig := make(chan os.Signal, 1)
 	done := make(chan struct{})
+	stopped := make(chan struct{})
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	exit := func(s os.Signal) {
+		cleanup()
+		logf("harness run: " + s.String() + ": cleaned up")
+		os.Exit(exitCode(s))
+	}
 	go func() {
 		select {
 		case s := <-sig:
-			cleanup()
-			logf("harness run: " + s.String() + ": cleaned up")
-			os.Exit(exitCode(s))
+			exit(s)
 		case <-done:
+			// signal.Stop has returned: nothing more is sent on sig.
+			select {
+			case s := <-sig:
+				exit(s)
+			default:
+				close(stopped)
+			}
 		}
 	}()
-	return func() { signal.Stop(sig); close(done) }
+	return func() { signal.Stop(sig); close(done); <-stopped }
 }
 
 func exitCode(s os.Signal) int {
@@ -608,8 +634,16 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 		return nil, err
 	}
 	b := &baselinesAnswerer{commit: co.Lock.Commit, roots: roots, sandbox: c.Name(), tmp: tmp, dir: filepath.Join(tmp, "out")}
+	c.Mounts = append(c.Mounts,
+		runner.Mount{Host: filepath.Join(co.TestsDir, "tests"), Container: "/corpus/tests"},
+		runner.Mount{Host: b.dir, Container: "/out", Writable: true})
+	// A copy for the signal handler: Kill(nil) leaves c unable to start the
+	// container that removes the tool's directories.
+	cleaner := &runner.Container{Runtime: c.Runtime, Image: c.Image, Mounts: slices.Clone(c.Mounts),
+		MemoryBytes: c.MemoryBytes, DiskBytes: c.DiskBytes, Pids: c.Pids, User: c.User}
 	stop := onSignal(func() {
 		c.Kill(nil)
+		removeAsContainer(cleaner, roots)
 		os.RemoveAll(tmp)
 	})
 	defer stop()
@@ -620,16 +654,14 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	if err := os.Mkdir(b.dir, 0o700); err != nil {
 		return fail(err)
 	}
-	// The container's user is not the harness's.
-	if err := os.Chmod(b.dir, 0o777); err != nil {
+	// The container's user is not the harness's. Sticky, so that it cannot
+	// replace the suite directories.
+	if err := os.Chmod(b.dir, 0o777|os.ModeSticky); err != nil {
 		return fail(err)
 	}
 	if err := makeSuiteDirs(b.dir, roots, 0o777); err != nil {
 		return fail(err)
 	}
-	c.Mounts = append(c.Mounts,
-		runner.Mount{Host: filepath.Join(co.TestsDir, "tests"), Container: "/corpus/tests"},
-		runner.Mount{Host: b.dir, Container: "/out", Writable: true})
 	vars := map[string]string{"{build}": "/adapter", "{tests}": "/corpus", "{out}": "/out"}
 	argv, err := ad.Argv(vars)
 	if err != nil {
@@ -672,7 +704,7 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 				c.Kill(cmd)
 				<-done
 				logTool(ad.Name, outBuf.b)
-				removeAsContainer(c)
+				removeAsContainer(c, roots)
 				return fail(full)
 			}
 		}
@@ -684,17 +716,25 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	// Directories the tool made below the suite ones belong to its user, so
 	// the harness may not be able to remove them later. No container may run
 	// after accept has checked the output.
-	removeAsContainer(c)
+	removeAsContainer(c, roots)
 	if err := b.accept(ad, err); err != nil {
 		return fail(err)
 	}
 	return b, nil
 }
 
-// removeAsContainer removes, as the tool's own user, what it left below the
-// suite directories other than the files in them.
-func removeAsContainer(c *runner.Container) {
-	cmd, err := c.Command([]string{"/usr/bin/find", "/out", "-mindepth", "2", "-type", "d", "-exec", "/bin/rm", "-rf", "{}", "+"}, runner.Env("/usr/bin:/bin"))
+// removeAsContainer removes, as the tool's own user, the directories it
+// made in /out, leaving the suite directories and the files in them. The
+// tool may have taken its own permissions away, so they are restored first.
+func removeAsContainer(c *runner.Container, roots map[string]string) {
+	argv := []string{"/usr/bin/find", "/out", "-mindepth", "1", "-type", "d"}
+	for s := range roots {
+		argv = append(argv, "!", "-path", "/out/"+s)
+	}
+	argv = append(argv, "-prune",
+		"-exec", "/bin/chmod", "-R", "u+rwx", "{}", ";",
+		"-exec", "/bin/rm", "-rf", "{}", "+")
+	cmd, err := c.Command(argv, runner.Env("/usr/bin:/bin"))
 	if err != nil {
 		return
 	}
@@ -748,6 +788,46 @@ func (b *baselinesAnswerer) accept(ad *adapter.Adapter, runErr error) error {
 	}
 	if n == 0 {
 		return fmt.Errorf("run: %s wrote no %s file (exit: %v)", ad.Name, suffix, runErr)
+	}
+	return nil
+}
+
+// Caps on a .types file before it is parsed. Parsing keeps many times the
+// file's size in memory (16 MiB of output took 1.7 GB, and 8 MiB of minimal
+// entries over 4 GB): the cost is per line, and every record id repeats its
+// section name, which JSON escaping can make six times as long. The largest
+// baseline at the pin is 5 MiB and 70,000 lines, and its longest section line
+// under 200 bytes. At these caps the worst input found takes 1.2 GB.
+const (
+	maxTypesFile   = 8 << 20
+	maxTypesLines  = 200_000
+	maxSectionLine = 256
+)
+
+func checkTypesFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return quoted(err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxTypesFile+1))
+	if err != nil {
+		return quoted(err)
+	}
+	if len(b) > maxTypesFile {
+		return fmt.Errorf("over %d bytes", maxTypesFile)
+	}
+	if bytes.Count(b, []byte("\n")) > maxTypesLines {
+		return fmt.Errorf("over %d lines", maxTypesLines)
+	}
+	for l := range bytes.SplitSeq(b, []byte("\n")) {
+		if !bytes.HasPrefix(l, []byte("=== ")) {
+			continue
+		}
+		l = bytes.TrimSuffix(l, []byte("\r"))
+		if len(l) > maxSectionLine || !utf8.Valid(l) || bytes.ContainsFunc(l, unicode.IsControl) {
+			return fmt.Errorf("a section line over %d bytes or not printable", maxSectionLine)
+		}
 	}
 	return nil
 }
@@ -890,8 +970,13 @@ func (b *baselinesAnswerer) answer(suite string, in *reference.TestInput, qs []r
 	variant := strings.TrimPrefix(in.Test, suite+"/")
 	o := &runner.Outcome{Status: score.StatusOK, Answers: map[string]score.Answer{}}
 	sdir := filepath.Join(b.dir, suite)
-	if _, err := os.Lstat(filepath.Join(sdir, variant+".types")); err != nil {
+	path := filepath.Join(sdir, variant+".types")
+	if _, err := os.Lstat(path); err != nil {
 		o.Status, o.Detail = score.StatusCrash, "no .types file written for this test"
+		return o, nil
+	}
+	if err := checkTypesFile(path); err != nil {
+		o.Status, o.Detail = score.StatusParseError, "unreadable .types file: "+err.Error()
 		return o, nil
 	}
 	rs := &recordSink{}

@@ -14,7 +14,8 @@ import (
 
 // publishable refuses a run summary whose numbers must not be published. It
 // fails closed: the summary has to say it ran in a container with an image
-// pinned by digest, so a missing field refuses it too.
+// pinned by digest and passed the harness self-check (checkSummary also
+// refuses one that leaves out a flag whose zero value would pass).
 func publishable(s *RunSummary) error {
 	var why []string
 	if s.DebugOnly {
@@ -31,6 +32,9 @@ func publishable(s *RunSummary) error {
 	}
 	if s.Aborted != "" {
 		why = append(why, "aborted")
+	}
+	if !s.SelfCheckPassed {
+		why = append(why, "the harness self-check did not pass")
 	}
 	if why != nil {
 		return errors.New("not publishable: " + strings.Join(why, ", "))
@@ -70,6 +74,15 @@ func checkSummary(path string) error {
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("not publishable: data after the summary")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return fmt.Errorf("not publishable: %w", err)
+	}
+	for _, k := range []string{"debug_only", "partial", "aborted"} {
+		if v, ok := fields[k]; !ok || string(v) == "null" {
+			return fmt.Errorf("not publishable: no %s field", k)
+		}
 	}
 	return publishable(&s.RunSummary)
 }

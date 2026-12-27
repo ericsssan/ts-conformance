@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
+	"github.com/ericsssan/ts-conformance/harness/internal/reference"
+	"github.com/ericsssan/ts-conformance/harness/internal/score"
 )
 
 // TestBaselinesAccept: a tool's exit 1 is accepted only with output, and its
@@ -85,5 +87,34 @@ func TestOutputErrorsQuoted(t *testing.T) {
 	err := checkTree(dir)
 	if err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
 		t.Fatalf("%q", err)
+	}
+}
+
+// TestTypesFileLimits: a .types file that would take too much memory to
+// parse is a parse error.
+func TestTypesFileLimits(t *testing.T) {
+	const head = "//// [tests/cases/compiler/a.ts] ////\n\n"
+	for name, tc := range map[string]struct {
+		body string
+		want string
+	}{
+		"small":        {"=== a.ts ===\n", score.StatusOK},
+		"too large":    {"=== a.ts ===\n" + strings.Repeat("a", maxTypesFile), score.StatusParseError},
+		"many lines":   {"=== a.ts ===\n" + strings.Repeat("\n", maxTypesLines), score.StatusParseError},
+		"escaped name": {"=== \x01 ===\n", score.StatusParseError},
+		"long section": {"=== " + strings.Repeat("a", maxSectionLine) + " ===\n", score.StatusParseError},
+	} {
+		root, dir := t.TempDir(), t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "compiler"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "compiler", "a.types"), []byte(head+tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ba := &baselinesAnswerer{dir: dir, roots: map[string]string{"compiler": root}}
+		o, err := ba.answer("compiler", &reference.TestInput{Test: "compiler/a"}, nil)
+		if err != nil || o.Status != tc.want {
+			t.Errorf("%s: %+v, %v", name, o, err)
+		}
 	}
 }
