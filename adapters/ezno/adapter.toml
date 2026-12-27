@@ -1,0 +1,11 @@
+# Ezno adapter (DESIGN.md 3.1). The adapter is src/main.rs in this directory;
+# it links the Ezno checker library of release 0.0.23.
+name        = "ezno"
+repository  = "https://github.com/kaleidawave/ezno"
+kind        = "protocol"
+# {build} holds bin/ezno-adapter (adapters/ezno/build.sh).
+run         = ["{build}/bin/ezno-adapter"]
+# The binary is static; the image only supplies a root file system.
+image       = "docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+lib         = "own"
+maintainers = []
