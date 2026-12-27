@@ -24,7 +24,7 @@ func TestLayouts(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("submodule main patterns %v", got)
 	}
-	if got, want := TestPatterns(sub), []string{"/tests/cases/compiler/"}; !reflect.DeepEqual(got, want) {
+	if got, want := TestPatterns(sub), []string{"/tests/cases/compiler/", "/tests/lib/"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("submodule test patterns %v", got)
 	}
 	if got, want := MainPatterns(pro), []string{
@@ -32,6 +32,7 @@ func TestLayouts(t *testing.T) {
 		"/tsc/testdata/baselines/reference/compiler/*.types",
 		"/tsc/testdata/baselines/reference/compiler/*.errors.txt",
 		"/tsc/testdata/tests/cases/compiler/",
+		"/tsc/testdata/tests/lib/",
 	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("promoted main patterns %v", got)
 	}

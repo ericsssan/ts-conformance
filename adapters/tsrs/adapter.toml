@@ -1,15 +1,18 @@
 # tsrs adapter (DESIGN.md 3.1, CHECKERS.md). tsrs's own test runner writes
-# `.types` baselines in the upstream format; the harness parses them with the
+# `.types` output in the upstream format; the harness parses it with the
 # reference parser and matches entries to the reference by file, line, text
 # and text anchor. No adapter code: the run command is tsrs-test itself.
 name        = "tsrs"
 repository  = "https://github.com/oxc-project/tsrs"
 kind        = "baselines"
-# Not yet checked against a tsrs release (tsrs is not installed on the
-# machine this was written on): the flags below follow CHECKERS.md
-# (`tsrs-test run --baselines types`) and must be confirmed with the tsrs
-# maintainers. {tests} is the tests root (tests/cases/...), {out} the
-# directory to write <suite>/<variant>.types into.
-run         = ["{build}/bin/tsrs-test", "run", "--baselines", "types", "--tests", "{tests}", "--out", "{out}"]
+# `tsrs-test run` reads tests from $TSRS_TESTDATA/tests and writes
+# <suite>/<variant>.types.actual under $TSRS_TEST_RESULTS for every test that
+# differs from its baseline. The harness gives it no baselines, so it writes
+# every test's output.
+run         = ["{build}/bin/tsrs-test", "run", "--baselines", "types", "--jobs", "4", "--timeout", "30", "--mem-limit", "3000", "--quiet"]
+env         = ["TSRS_TESTDATA={tests}", "TSRS_TEST_RESULTS={out}"]
+output_suffix = ".types.actual"
+# tsrs-test links the C library dynamically; build it on Debian bookworm.
+image       = "docker.io/library/debian@sha256:898b9f95fe67a02cfcc6bf94ad4876c4294e434edc9052e858cb430c2af40ec5"
 lib         = "own"
 maintainers = []

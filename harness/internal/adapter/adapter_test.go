@@ -14,6 +14,30 @@ maintainers = []
 placeholders = ["?"]
 `
 
+func TestParseBaselines(t *testing.T) {
+	src := strings.NewReplacer(`"protocol"`, `"baselines"`,
+		`lib = "own"`, "lib = \"own\"\nenv = [\"IN={tests}\", \"OUT={out}\"]\noutput_suffix = \".types.actual\"").Replace(good)
+	a, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := a.Environ(map[string]string{"{tests}": "/corpus", "{out}": "/out"})
+	if strings.Join(env, " ") != "IN=/corpus OUT=/out" || a.OutputSuffix != ".types.actual" {
+		t.Fatalf("%q %q", env, a.OutputSuffix)
+	}
+	for name, edit := range map[string][2]string{
+		"env without =":   {`"IN={tests}"`, `"IN"`},
+		"env flag":        {`"IN={tests}"`, `"--privileged={tests}"`},
+		"suffix path":     {`.types.actual`, `/../x`},
+		"env on protocol": {`"baselines"`, `"protocol"`},
+		"image tag":       {`lib = "own"`, "lib = \"own\"\nimage = \"alpine:latest\""},
+	} {
+		if _, err := Parse(strings.Replace(src, edit[0], edit[1], 1)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	a, err := Parse(good)
 	if err != nil {
