@@ -1,6 +1,6 @@
 # Checker survey
 
-> **Disclaimer.** ts-conformance is an independent project. Apart from ez-checker (see the disclosure below), it is not affiliated with or endorsed by the authors of the checkers listed here. The adapters are written by this project and may be wrong, or use a checker differently than its authors would. A score measures agreement with the official TypeScript tests, through these adapters, at the pinned versions; it is not a judgment of a checker's overall quality. Maintainers and users are welcome to criticise, correct or ask for changes through an [issue](https://github.com/ericsssan/ts-conformance/issues) or pull request.
+> **Disclaimer.** ts-conformance is an independent project. Apart from ez-checker, which is maintained by the same person as this project, it is not affiliated with or endorsed by the authors of the checkers listed here. The adapters are written or configured by this project, some run the checker's own tools, and they may be wrong, or use a checker differently than its authors would. A score measures agreement with the official TypeScript tests of a pinned TypeScript release, through these adapters, and the checker version is shown with each result; it is not a judgment of a checker's overall quality. Maintainers and users are welcome to criticise, correct or ask for changes through an [issue](https://github.com/ericsssan/ts-conformance/issues) or pull request.
 
 Research notes behind [DESIGN.md](DESIGN.md): how the reference (TypeScript 7) produces its type baselines, and which other checkers can report a type per expression. Gathered in December 2026 from each project's public repository. Projects are listed alphabetically. Corrections are welcome; those from maintainers take precedence over these notes.
 
@@ -57,7 +57,7 @@ The [Tier 2 span dumper](../tools/span-dumper/README.md) builds inside the pinne
 - **What it is.** Biome 2 has its own type inference in `biome_js_type_info` and `biome_module_graph`. It exists to support lint rules such as `noFloatingPromises`, not to check whole programs. Active.
 - **Per-expression types.** Not exposed through a CLI or public API. The crate's snapshot tests print an internal form, for example `a => bool: true` for `const a = 0 !== 1`, which TypeScript prints as `boolean`.
 - **Adapter route.** A small Rust program against the crate's internal API, plus a printer from Biome's representation to TypeScript syntax. Both would need to track Biome's internals.
-- **Fair comparisons.** Coverage, and a narrow category that matches what the inference was built for (for example, whether an expression is a promise). An exact-string score across the whole corpus would mostly measure scope, not quality. This is the one case where maintainer agreement is required before publishing (DESIGN.md section 7): other public checkers can be measured without it.
+- **Fair comparisons.** All metrics are shown, as for every checker, with a note that the inference was built for lint rules: an exact-string score across the whole corpus mostly reflects scope, not quality. A category view (M4) can show the narrow area it was built for (for example, whether an expression is a promise).
 
 ### ez-checker (ericsssan/ez-checker)
 

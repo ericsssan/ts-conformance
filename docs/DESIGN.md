@@ -206,8 +206,9 @@ This applies equally to ez-checker's adapter.
 
 - Every adapter gets the same inputs, the same options, the same limits, the same ref policy and the same scoring (exceptions only at a checker's own maintainers' request, 3.1).
 - Adapters may only translate. They may not rewrite a checker's type output toward tsgo's beyond what the shared normaliser (4.2) does for everyone. A printer that maps a checker's internal representation to TypeScript syntax is allowed when the checker has no printer of its own; its rules are listed in the adapter README.
-- Third-party checkers are included without inviting their maintainers first (the one exception is in section 7). Maintainers are welcome to review or write their adapter at any time, and are listed in `adapter.toml` when they do. Maintainers and users can criticise, correct or ask for changes through an issue or pull request, and maintainers can ask for their checker to be removed.
+- Third-party checkers are included without inviting their maintainers first. Maintainers are welcome to review or write their adapter at any time, and are listed in `adapter.toml` when they do. Maintainers and users can criticise, correct or ask for changes through an issue or pull request, and maintainers can ask for their checker to be removed.
 - A checker that pins a different TypeScript version than ts-conformance is still scored against ts-conformance's pin; the site shows both versions next to the result.
+- A result is not published until the checker version it measured (release tag or commit) is recorded with it.
 
 ## 4. Metrics
 
@@ -419,9 +420,9 @@ Pages:
 
 ## 7. Adding a checker
 
-Open an issue with the checker's repository, and how to get a type per expression from it. The adapter is merged when it builds in CI, passes the reduced corpus without harness errors, and its README states what the checker does not aim to do.
+Open an issue with the checker's repository and how to get a type per expression from it. The adapter is merged when it builds in CI, passes the reduced corpus without harness errors, and its README states what the checker does not aim to do.
 
-A public checker is measured without inviting its maintainers first. Their review is welcome and recorded, not required, and they can always ask for corrections or removal. The one exception is a checker whose types are not designed to be compared with TypeScript's across the corpus, such as an inference engine built only to serve lint rules (Biome, see CHECKERS.md). It is published only with its maintainers' agreement, because without their framing its numbers would mislead.
+A public checker is measured without inviting its maintainers first. Their review is welcome and recorded, not required, and they can always ask for corrections or removal.
 
 ## 8. Limitations
 

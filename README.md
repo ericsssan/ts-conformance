@@ -4,11 +4,11 @@ How closely do TypeScript type checkers match TypeScript? A neutral harness and 
 
 ## Disclaimer
 
-ts-conformance is an independent project. Apart from ez-checker, whose maintainer also maintains this project (see [Disclosure](#disclosure)), it is not affiliated with or endorsed by the authors of the checkers it measures.
+ts-conformance is an independent project. Apart from ez-checker, which is maintained by the same person as this project, it is not affiliated with or endorsed by the authors of the checkers it measures.
 
-The adapters are written by this project. They may be wrong, or use a checker differently than its authors would.
+The adapters are written or configured by this project, and some run the checker's own tools. They may be wrong, or use a checker differently than its authors would.
 
-A score measures agreement with the official TypeScript tests, through these adapters, at the pinned versions. It is not a judgment of a checker's overall quality.
+A score measures agreement with the official TypeScript tests of a pinned TypeScript release, through these adapters. The checker version is shown with each result. A score is not a judgment of a checker's overall quality.
 
 Maintainers and users are welcome to criticise, correct or ask for changes through an [issue](https://github.com/ericsssan/ts-conformance/issues) or pull request.
 
@@ -42,7 +42,7 @@ See [harness/README.md](harness/README.md).
 
 ## Disclosure
 
-The maintainer of ts-conformance also maintains [ez-checker](https://github.com/ericsssan/ez-checker), one of the checkers measured here. Every checker goes through the same adapter rules and scoring, the site orders checkers alphabetically, and per-expression results are public so anyone can check them.
+The maintainer of ts-conformance also maintains [ez-checker](https://github.com/ericsssan/ez-checker), one of the checkers measured here. Every checker goes through the same adapter rules and scoring, and the site orders checkers alphabetically. There are no results yet. Per-expression results will be published so anyone can check them.
 
 ## License
 
