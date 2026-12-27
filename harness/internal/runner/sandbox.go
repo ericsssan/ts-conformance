@@ -152,9 +152,10 @@ func withHome(env []string, home string) []string {
 	return append(out, "HOME="+home)
 }
 
-// Mount is a read-only bind mount into the container.
+// Mount is a bind mount into the container, read-only unless Writable.
 type Mount struct {
 	Host, Container string
+	Writable        bool
 }
 
 // Container runs the adapter in a container (DESIGN.md 3.2):
@@ -281,7 +282,11 @@ func (c *Container) RunArgs(name string, argv, env []string) []string {
 		"--log-driver", "none",
 	}
 	for _, m := range c.Mounts {
-		a = append(a, "--mount", "type=bind,src="+m.Host+",dst="+m.Container+",ro")
+		spec := "type=bind,src=" + m.Host + ",dst=" + m.Container
+		if !m.Writable {
+			spec += ",ro"
+		}
+		a = append(a, "--mount", spec)
 	}
 	for _, e := range withHome(env, "/work") {
 		a = append(a, "--env", e)
@@ -543,7 +548,11 @@ func (c *Container) Kill(cmd *exec.Cmd) {
 // never existed is not one).
 func (c *Container) cleanup(args ...string) {
 	out, err := c.exec(args...)
-	if err != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
+	msg := strings.ToLower(string(out))
+	// kill of a container that already exited: docker says "is not
+	// running", podman "can only kill running containers".
+	exited := args[0] == "kill" && (strings.Contains(msg, "is not running") || strings.Contains(msg, "can only kill running containers"))
+	if err != nil && !exited && !strings.Contains(msg, "no such container") {
 		logf(fmt.Sprintf("sandbox: %s: %v: %s", capQuote(c.Runtime+" "+strings.Join(args, " ")), err,
 			capQuote(strings.TrimSpace(string(out)))))
 	}

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `harness run` runs a baselines adapter in the container sandbox, with only the corpus's `tests/` directory and a fresh output directory mounted. The tsrs adapter is corrected to the flags and environment of a real `tsrs-test` build; `adapter.toml` gains `env` and `output_suffix`. The fetch also checks out `tests/lib` (#15).
+- `harness publish-check` refuses summaries marked `debug_only`, with an image not pinned by digest, not run in a container, partial or aborted (#15).
+- `summary.json` records `selfcheck_passed` and always has `partial` and `aborted`; `publish-check` refuses a failed harness self-check and a missing `debug_only`, `partial` or `aborted` (#15).
+- A `.types` file a baselines tool wrote is a parse error over 8 MiB or 200,000 lines, or with a section line over 256 bytes or not printable, which bounds the memory parsing takes (#15).
+- A SIGTERM or SIGINT always exits after cleanup has finished, and a baselines tool that removed its own permissions on its output directories no longer leaves the temporary directory behind (#15).
+- A `kill` of an already exited container is no longer logged as a cleanup failure (podman) (#15).
 - Add the Ezno adapter (release 0.0.23, `harness run --adapter ezno`), built and tested in containers by `adapters/ezno/build.sh`, which CI runs (#2).
 - Add the tsgo self-check through the protocol (`harness run --adapter tsgo`), run by CI. At the TypeScript 7.0.2 pin it gives no answer that differs from the reference and leaves unanswered only the 6 entries of the one test the harness does not send; 678 unanchored entries are never sent (#2).
 - `// @link` directives are sent as symlinks. Reference parser version 5 uses dumper offsets for 12 more entries. Both reference archive hashes change (#2).

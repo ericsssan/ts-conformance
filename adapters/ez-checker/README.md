@@ -22,6 +22,8 @@ zig build cli -Doptimize=ReleaseFast --prefix <build>                 # in ez-ch
 harness run --adapter ez-checker --build <build> --out <dir>
 ```
 
+A published release archive (`ez-checker-<tag>-linux-<arch>.tar.gz`, checked against the release's `SHA256SUMS`) also provides `<build>/bin/ez-checker`.
+
 The container image (`alpine`) only supplies a root file system; both binaries are static.
 
 ## Caveats
