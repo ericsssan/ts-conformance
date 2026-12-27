@@ -21,6 +21,7 @@ func TestLayouts(t *testing.T) {
 		"/LICENSE.txt", "/ThirdPartyNoticeText.txt",
 		"/tsc/testdata/baselines/reference/submodule/compiler/*.types",
 		"/tsc/testdata/baselines/reference/submodule/compiler/*.errors.txt",
+		"/tsc/internal/bundled/libs/*.d.ts",
 	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("submodule main patterns %v", got)
 	}
@@ -33,6 +34,7 @@ func TestLayouts(t *testing.T) {
 		"/tsc/testdata/baselines/reference/compiler/*.errors.txt",
 		"/tsc/testdata/tests/cases/compiler/",
 		"/tsc/testdata/tests/lib/",
+		"/tsc/internal/bundled/libs/*.d.ts",
 	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("promoted main patterns %v", got)
 	}
@@ -61,6 +63,7 @@ func promotedTree(t *testing.T) (*lock.Lock, string) {
 	dir := filepath.Join(root, "typescript", "pending")
 	files := map[string]string{
 		"tsc/testdata/tests/cases/compiler/t.ts": "let x = 1;\n",
+		"tsc/internal/bundled/libs/lib.d.ts":     "declare var x: number;\n",
 		LicenseTxt:                               "Apache License\n",
 		NoticeTxt:                                "notices\n",
 		"tsc/testdata/baselines/reference/compiler/t.types": "//// [tests/cases/compiler/t.ts] ////\n\n=== t.ts ===\nlet x = 1;\n>x : number\n>1 : 1\n\n",
@@ -272,5 +275,22 @@ func TestLicenseFiles(t *testing.T) {
 	got, err := c.LicenseFiles()
 	if err != nil || string(got[LicenseTxt]) != "Apache License\n" || string(got[NoticeTxt]) != "notices\n" {
 		t.Errorf("%q %v", got, err)
+	}
+}
+
+// TestLibContents: the lib files come from the pinned blobs, not the working
+// tree.
+func TestLibContents(t *testing.T) {
+	l, root := promotedTree(t)
+	c, err := Open(l, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.MainDir, libDir, "lib.d.ts"), []byte("edited\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	libs, err := c.LibContents()
+	if err != nil || len(libs) != 1 || string(libs["lib.d.ts"]) != "declare var x: number;\n" {
+		t.Errorf("%q, %v", libs, err)
 	}
 }

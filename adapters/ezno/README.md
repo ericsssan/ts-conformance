@@ -4,7 +4,7 @@ Runs the [Ezno](https://github.com/kaleidawave/ezno) checker over the ts-conform
 
 ## Pin
 
-Release [0.0.23](https://github.com/kaleidawave/ezno/releases/tag/release%2Fezno-0.0.23) (commit `f270633a`), as published on crates.io: `ezno-checker` 0.0.18 and `ezno-parser` 0.1.7. `Cargo.toml` names the versions exactly and `Cargo.lock` holds the sha256 of every crate. The lockfile started from the release's own. `build.sh` pins the Rust 1.89.0 image by digest.
+Release [0.0.23](https://github.com/kaleidawave/ezno/releases/tag/release%2Fezno-0.0.23) (commit `f270633a`), as published on crates.io: `ezno-checker` 0.0.18 and `ezno-parser` 0.1.7. `Cargo.toml` names the versions exactly and `Cargo.lock` holds the sha256 of every crate. `adapter.toml` names the release as `version` and the checker crate as `cargo_pin`; the adapter is refused when `cargo_pin` is not what `Cargo.toml` and `Cargo.lock` pin, so change all of them together. The lockfile started from the release's own. `build.sh` pins the Rust 1.89.0 image by digest.
 
 ## What it does
 

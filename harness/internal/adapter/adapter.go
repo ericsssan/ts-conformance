@@ -2,11 +2,14 @@
 package adapter
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/minitoml"
@@ -46,7 +49,11 @@ type Adapter struct {
 	// Version is the checker's release tag or commit, for an adapter whose
 	// own source pins the checker; else `harness run --checker-version`.
 	Version string
-	Dir     string
+	// CargoPin is "<crate> <version>", the checker's exact pin in
+	// Cargo.toml and Cargo.lock that Version was written for. Required
+	// when an adapter with a Cargo.toml sets Version.
+	CargoPin string
+	Dir      string
 }
 
 var (
@@ -79,7 +86,49 @@ func Load(adaptersDir, name string) (*Adapter, error) {
 		return nil, fmt.Errorf("adapter.toml: name %q in directory %q", a.Name, name)
 	}
 	a.Dir = dir
+	if err := a.checkCargoPin(); err != nil {
+		return nil, err
+	}
 	return a, nil
+}
+
+var cargoPinRE = regexp.MustCompile(`^([A-Za-z0-9_-]+) ([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)$`)
+
+// checkCargoPin holds Version to the Cargo pin of the checker: Cargo.toml
+// must require exactly the version cargo_pin names and Cargo.lock must lock
+// it, so the pin cannot move while adapter.toml keeps the old version.
+func (a *Adapter) checkCargoPin() error {
+	toml, err := os.ReadFile(filepath.Join(a.Dir, "Cargo.toml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		if a.CargoPin != "" {
+			return fmt.Errorf("adapter.toml: cargo_pin without a Cargo.toml")
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if a.Version == "" && a.CargoPin == "" {
+		return nil
+	}
+	m := cargoPinRE.FindStringSubmatch(a.CargoPin)
+	if m == nil {
+		return fmt.Errorf("adapter.toml: version needs cargo_pin = \"<crate> <version>\", not %q", a.CargoPin)
+	}
+	lock, err := os.ReadFile(filepath.Join(a.Dir, "Cargo.lock"))
+	if err != nil {
+		return err
+	}
+	// Only the form `crate = "=version"` under [dependencies] counts.
+	_, deps, _ := strings.Cut("\n"+string(toml), "\n[dependencies]\n")
+	deps, _, _ = strings.Cut(deps, "\n[")
+	if !slices.Contains(strings.Split(deps, "\n"), m[1]+` = "=`+m[2]+`"`) {
+		return fmt.Errorf("adapter.toml: cargo_pin %q is not what Cargo.toml requires", a.CargoPin)
+	}
+	if !strings.Contains(string(lock), "\nname = \""+m[1]+"\"\nversion = \""+m[2]+"\"\n") {
+		return fmt.Errorf("adapter.toml: cargo_pin %q is not what Cargo.lock locks", a.CargoPin)
+	}
+	return nil
 }
 
 // Parse reads adapter.toml. Unknown keys are refused, as in harness.toml.
@@ -90,7 +139,7 @@ func Parse(src string) (*Adapter, error) {
 	}
 	a := &Adapter{}
 	strs := map[string]*string{"name": &a.Name, "repository": &a.Repository, "kind": &a.Kind, "image": &a.Image, "lib": &a.Lib,
-		"output_suffix": &a.OutputSuffix, "version": &a.Version}
+		"output_suffix": &a.OutputSuffix, "version": &a.Version, "cargo_pin": &a.CargoPin}
 	arrs := map[string]*[]string{"run": &a.Run, "maintainers": &a.Maintainers, "placeholders": &a.Placeholders, "env": &a.Env}
 	for k, v := range kv {
 		if p, ok := strs[k]; ok && v.Kind == minitoml.String {

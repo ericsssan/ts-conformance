@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/ericsssan/ts-conformance/harness/internal/lock"
 	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
 	"github.com/ericsssan/ts-conformance/harness/internal/safetext"
+	"github.com/ericsssan/ts-conformance/harness/internal/score"
 )
 
 // repoFiles are corpus.lock and harness.toml with the sha256 of the bytes
@@ -86,11 +89,17 @@ func dirSHA256(dir string) (string, error) {
 
 // checkerVersion is the version to record: the pin for the tsgo row, else
 // adapter.toml's, else what --checker-version gave. A flag that contradicts
-// the repository is an error.
+// the repository is an error, and so is a name that moves: it does not say
+// which checker was measured.
 func checkerVersion(ad *adapter.Adapter, l *lock.Lock, given string) (string, error) {
 	pinned := ad.Version
 	if ad.Name == tsgoAdapter {
 		pinned = l.Tag + " (" + l.Commit + ")"
+	}
+	for _, v := range []string{pinned, given} {
+		if movingName(v) {
+			return "", fmt.Errorf("run: checker version %s names a moving ref; give a release tag or commit", safetext.Quote(v))
+		}
 	}
 	switch {
 	case pinned != "" && given != "" && given != pinned:
@@ -102,6 +111,23 @@ func checkerVersion(ad *adapter.Adapter, l *lock.Lock, given string) (string, er
 	}
 	return given, nil
 }
+
+// movingName reports whether v is latest, main, master or HEAD, alone or as
+// the last part of a ref (refs/heads/main), in any letter case, with or
+// without a commit in parentheses after it.
+func movingName(v string) bool {
+	v, _, _ = strings.Cut(v, " ")
+	switch strings.ToLower(v[strings.LastIndexByte(v, '/')+1:]) {
+	case "latest", "main", "master", "head":
+		return true
+	}
+	return false
+}
+
+// testStatuses are the names `harness run` counts tests under.
+var testStatuses = []string{score.StatusOK, score.StatusCrash, score.StatusParseError, score.StatusUnsupportedOptions,
+	score.StatusTimeout, score.StatusOOM, score.StatusOutputLimit, score.StatusDiskLimit, score.StatusProtocolError,
+	score.StatusInvalidPath}
 
 // publishable refuses a run summary whose numbers must not be published. It
 // fails closed: the summary has to say it is a complete run of the pinned
@@ -132,10 +158,18 @@ func publishable(s *RunSummary, repo *repoFiles, adaptersDir string) error {
 	refuse(s.ParserVersion != parserVersion, "another parser_version")
 	refuse(s.Summary.NormaliserVersion != normalise.Version, "another normaliser_version")
 	n := 0
-	for _, c := range s.Statuses {
+	for name, c := range s.Statuses {
 		n += c
+		refuse(!slices.Contains(testStatuses, name), "unknown status "+safetext.Quote(name))
+		refuse(c < 0, "negative status count")
 	}
 	refuse(s.Tests <= 0 || n != s.Tests, "statuses do not add up to tests")
+
+	refuse(s.PlaceholderAnswer < 0 || s.Restarts < 0 || s.Seconds < 0, "negative count")
+	for _, c := range []score.Counts{s.Summary.All, s.Summary.Unambiguous, s.Summary.NoErrorTests} {
+		refuse(c.Exact < 0 || c.Exact > c.Normalised || c.Normalised > c.Covered || c.Covered > c.N ||
+			c.TrivialMatches < 0 || c.TrivialMatches > c.Normalised, "impossible metrics")
+	}
 
 	ad, err := adapter.Load(adaptersDir, s.Checker)
 	if err != nil {
@@ -183,48 +217,75 @@ func cmdPublishCheck(args []string) error {
 	return nil
 }
 
+// checkSummary decodes one summary.json strictly: it must hold exactly what
+// the harness would write for the values read from it, so that no field or
+// metric is missing, null, unknown, in another letter case or inconsistent
+// with another. Errors from reading and decoding can repeat the file's
+// bytes, so they are quoted.
 func checkSummary(path string, repo *repoFiles, adaptersDir string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return errors.New(safetext.Quote(err.Error()))
 	}
 	bad := func(err error) error { return fmt.Errorf("not publishable: %w", err) }
+	badDecode := func(err error) error { return bad(errors.New(safetext.Quote(err.Error()))) }
 	if err := checkKeys(b); err != nil {
-		return bad(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(b, &fields); err != nil {
-		return bad(err)
-	}
-	// encoding/json matches field names in any letter case; only the names
-	// as written are accepted.
-	known := summaryFields()
-	for k := range fields {
-		if !known[k] {
-			return bad(fmt.Errorf("unknown field %s", safetext.Quote(k)))
-		}
-	}
-	for _, k := range []string{"debug_only", "partial", "aborted"} {
-		if v, ok := fields[k]; !ok || string(v) == "null" {
-			return bad(fmt.Errorf("no %s field", k))
-		}
+		return badDecode(err)
 	}
 	var s RunSummary
 	if err := json.Unmarshal(b, &s); err != nil {
-		return bad(err)
+		return badDecode(err)
+	}
+	written, err := json.Marshal(&s)
+	if err != nil {
+		return badDecode(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(b, &got); err != nil {
+		return badDecode(err)
+	}
+	if err := json.Unmarshal(written, &want); err != nil {
+		return badDecode(err)
+	}
+	if d := firstDiff("summary.json", got, want); d != "" {
+		return bad(errors.New(d))
 	}
 	return publishable(&s, repo, adaptersDir)
 }
 
-// summaryFields are the JSON names of RunSummary.
-func summaryFields() map[string]bool {
-	m := map[string]bool{}
-	t := reflect.TypeFor[RunSummary]()
-	for i := range t.NumField() {
-		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
-		m[name] = true
+// firstDiff says where got, the decoded JSON at path at, differs from want,
+// or returns "".
+func firstDiff(at string, got, want any) string {
+	g, gok := got.(map[string]any)
+	w, wok := want.(map[string]any)
+	if !gok || !wok {
+		if reflect.DeepEqual(got, want) {
+			return ""
+		}
+		return safetext.Quote(at) + " is not what the harness writes"
 	}
-	return m
+	keys := slices.Collect(maps.Keys(w))
+	for k := range g {
+		if _, ok := w[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		p := at + "." + k
+		gv, gok := g[k]
+		wv, wok := w[k]
+		switch {
+		case !gok:
+			return "no field " + safetext.Quote(p)
+		case !wok:
+			return "unknown field " + safetext.Quote(p)
+		}
+		if d := firstDiff(p, gv, wv); d != "" {
+			return d
+		}
+	}
+	return ""
 }
 
 // checkKeys refuses data that is not one JSON value, or has an object with

@@ -154,7 +154,7 @@ The harness starts the adapter once and sends one request per test variant, as o
 }
 ```
 
-- `files` are the test's own files as written in the test case after directive extraction, not text reconstructed from the baseline. Lib files are marked `lib` and are mounted read-only from the pinned commit.
+- `files` are the test's own files as written in the test case after directive extraction, not text reconstructed from the baseline. Lib files are marked `lib`; the pinned commit's lib files are mounted read-only at `/pinned-lib`.
 - File names are virtual POSIX paths rooted at `/` of the test's own project. Test cases may name files absolutely (209 tests use `// @filename: /node_modules/...`); relative names are made absolute under `/`. (tsgo's own runner appears to root relative names under `/.src/`; this is not yet verified against the pinned source and is checked in M1. If it holds, the harness uses the same root so that file names in types and module paths match.) The harness rejects any name with a `..` segment, a NUL byte or a backslash, and skips that test as `invalid-path` (counted). An adapter that needs real files maps `/` to its empty working directory and never writes outside it.
 - `options` are the compiler options from the test's `// @option` comments for this variant.
 - `queries` are the reference entries for the test, each with an exact span computed by the harness (2.2). The adapter does not need its own walker or any matching rule; it finds the node with exactly that span and reports its type. Queries never contain the reference type.

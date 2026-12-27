@@ -74,6 +74,33 @@ type RunSummary struct {
 	Seconds         int64 `json:"seconds"`
 }
 
+// libMount is where the pinned lib files are in the container, read-only.
+// Not /lib, which belongs to the image.
+const libMount = "/pinned-lib"
+
+// mountLibs writes the pinned lib files into dir, which must not exist, and
+// mounts it read-only into c. The container's user is not the harness's, so
+// it gets read access whatever the umask.
+func mountLibs(c *runner.Container, dir string, libs map[string][]byte) error {
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return err
+	}
+	for name, data := range libs {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			return err
+		}
+		if err := os.Chmod(p, 0o644); err != nil {
+			return err
+		}
+	}
+	c.Mounts = append(c.Mounts, runner.Mount{Host: dir, Container: libMount})
+	return c.Check()
+}
+
 // tsgoAdapter is the reference row that runs the pinned compiler through the
 // protocol (DESIGN.md 4.4). A run of it is a check of the harness.
 const tsgoAdapter = "tsgo"
@@ -350,6 +377,15 @@ func cmdRun(args []string) error {
 		CheckerVersion: version, LockSHA256: repo.lockSHA256, ConfigSHA256: repo.configSHA256, AdapterSHA256: adapterSHA,
 		ParserVersion: parserVersion, Statuses: map[string]int{}, Partial: filter != ""}
 	var ans answerer
+	// libTmp holds the lib files mounted into a protocol adapter's
+	// container.
+	var libTmp string
+	removeLibs := func() {
+		if libTmp != "" {
+			removeTree(libTmp)
+		}
+	}
+	defer removeLibs()
 	// stop ends the signal watch of whichever adapter runs. It does not
 	// return once a signal has arrived.
 	stop := func() {}
@@ -372,10 +408,25 @@ func cmdRun(args []string) error {
 				sum.ImagePin, sum.DebugOnly = "unpinned", true
 			}
 		}
+		c, contained := sb.(*runner.Container)
+		if contained {
+			if libTmp, err = os.MkdirTemp("", "ts-conformance-lib-"); err != nil {
+				return err
+			}
+		}
 		// On SIGINT or SIGTERM kill the adapter before exiting, so none
 		// outlives the run (Sweep removes any a SIGKILL leaves).
-		stop = onSignal(func() { sb.Kill(nil) })
+		stop = onSignal(func() { sb.Kill(nil); removeLibs() })
 		defer stop()
+		if contained {
+			libs, err := co.LibContents()
+			if err != nil {
+				return err
+			}
+			if err := mountLibs(c, filepath.Join(libTmp, "lib"), libs); err != nil {
+				return err
+			}
+		}
 		buildVar, path := adapterPaths(sb, buildDir)
 		argv, err := ad.Argv(map[string]string{"{build}": buildVar})
 		if err != nil {
@@ -404,7 +455,11 @@ func cmdRun(args []string) error {
 				return err
 			}
 			c := sb.(*runner.Container)
-			if ba, err = runBaselinesContainer(ad, c, co, roots); err != nil {
+			libs, err := co.LibContents()
+			if err != nil {
+				return err
+			}
+			if ba, err = runBaselinesContainer(ad, c, co, roots, libs); err != nil {
 				return err
 			}
 			sum.Image, sum.ImagePin = c.Image, "digest"
@@ -424,7 +479,7 @@ func cmdRun(args []string) error {
 			defer stop()
 		}
 	}
-	closeAnswerer := sync.OnceFunc(ans.close)
+	closeAnswerer := sync.OnceFunc(func() { ans.close(); removeLibs() })
 	defer closeAnswerer()
 	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum,
 		sc: score.New(normalise.Normalise, normalise.Version)}
@@ -717,11 +772,11 @@ func makeSuiteDirs(dir string, roots map[string]string, mode fs.FileMode) error 
 const toolTimeout = 30 * time.Minute
 
 // runBaselinesContainer runs a baselines tool in the container sandbox
-// (DESIGN.md 3.2). It sees the adapter build and the corpus's tests
-// directory, both read-only, and a fresh output directory. The expected
-// answers are never mounted: in the promoted layout they sit next to the
-// tests directory, not inside it.
-func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.Corpus, roots map[string]string) (*baselinesAnswerer, error) {
+// (DESIGN.md 3.2). It sees the adapter build, the corpus's tests directory
+// and the pinned lib files, all read-only, and a fresh output directory. The
+// expected answers are never mounted: in the promoted layout they sit next
+// to the tests directory, not inside it.
+func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.Corpus, roots map[string]string, libs map[string][]byte) (*baselinesAnswerer, error) {
 	// 0700, so the world-writable output directory below is unreachable for
 	// other users of the host.
 	tmp, err := os.MkdirTemp("", "ts-conformance-baselines-")
@@ -737,6 +792,10 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	// sticky bit.
 	for _, s := range slices.Sorted(maps.Keys(roots)) {
 		c.Mounts = append(c.Mounts, runner.Mount{Host: filepath.Join(b.dir, s), Container: "/out/" + s, Writable: true})
+	}
+	if err := mountLibs(c, filepath.Join(tmp, "lib"), libs); err != nil {
+		removeTree(tmp)
+		return nil, err
 	}
 	// A copy for the signal handler: Kill(nil) leaves c unable to start the
 	// container that removes the tool's directories.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
 	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
+	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 	"github.com/ericsssan/ts-conformance/harness/internal/score"
 )
 
@@ -136,6 +137,7 @@ func TestPublishCheck(t *testing.T) {
 		"path as checker":    with("checker", "../adapters/x"),
 		"empty version":      with("checker_version", ""),
 		"bad version":        with("checker_version", "a\nb"),
+		"moving version":     with("checker_version", "HEAD"),
 		"missing tests":      with("tests", 3),
 		"no tests":           with("statuses", map[string]int{}),
 		"unknown field":      with("debugOnly", true),
@@ -182,6 +184,104 @@ func TestPublishCheckRepoChanged(t *testing.T) {
 	}
 }
 
+// TestPublishCheckSummary: the metrics and statuses are decoded strictly,
+// and the metrics of a real run, with and without answers, are accepted.
+func TestPublishCheckSummary(t *testing.T) {
+	_, flags, good := publishRepo(t)
+	sc := score.New(normalise.Normalise, normalise.Version)
+	for _, a := range []string{"string", "number"} {
+		sc.Add(&reference.Record{Type: "string"}, &a)
+	}
+	sc.Add(&reference.Record{Type: "string"}, nil)
+	for name, m := range map[string]score.Summary{"no answers": good.Summary, "answers": sc.S} {
+		good.Summary = m
+		if err := publishCheck(t, flags, marshal(t, good)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	js := marshal(t, good)
+	// edit returns the summary with change applied to it.
+	edit := func(change func(top, summary, all map[string]any)) string {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		s := m["summary"].(map[string]any)
+		change(m, s, s["all"].(map[string]any))
+		return marshal(t, m)
+	}
+	cases := map[string]string{
+		"no summary":                  edit(func(m, _, _ map[string]any) { delete(m, "summary") }),
+		"null summary":                edit(func(m, _, _ map[string]any) { m["summary"] = nil }),
+		"precision":                   edit(func(_, _, a map[string]any) { a["precision"] = 1.0 }),
+		"null precision with answers": edit(func(_, _, a map[string]any) { a["precision"] = nil }),
+		"declined":                    edit(func(_, _, a map[string]any) { a["declined"] = 0 }),
+		"wrong":                       edit(func(_, _, a map[string]any) { a["wrong"] = 0 }),
+		"unknown metric":              edit(func(_, _, a map[string]any) { a["extra"] = 0 }),
+		"status in caps":              edit(func(m, _, _ map[string]any) { m["statuses"] = map[string]int{"OK": 1, "crash": 1} }),
+		"negative status":             edit(func(m, _, _ map[string]any) { m["statuses"] = map[string]int{"ok": 3, "crash": -1} }),
+		"negative restarts":           edit(func(m, _, _ map[string]any) { m["restarts"] = -1 }),
+		"no restarts":                 edit(func(m, _, _ map[string]any) { delete(m, "restarts") }),
+	}
+	for _, k := range []string{"all", "unambiguous", "no_error_tests", "normaliser_version"} {
+		cases["no "+k] = edit(func(_, s, _ map[string]any) { delete(s, k) })
+		cases["null "+k] = edit(func(_, s, _ map[string]any) { s[k] = nil })
+		cases["caps "+k] = edit(func(_, s, _ map[string]any) { s[strings.ToUpper(k)] = s[k]; delete(s, k) })
+	}
+	for _, k := range []string{"n", "covered", "exact", "normalised", "trivial_matches", "declined", "wrong", "precision"} {
+		cases["no "+k] = edit(func(_, _, a map[string]any) { delete(a, k) })
+		cases["caps "+k] = edit(func(_, _, a map[string]any) { a[strings.ToUpper(k)] = a[k]; delete(a, k) })
+		if k != "precision" {
+			cases["null "+k] = edit(func(_, _, a map[string]any) { a[k] = nil })
+		}
+	}
+	for name, c := range cases {
+		if publishCheck(t, flags, c) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Counts no scoring can give, with the derived fields to match.
+	for name, c := range map[string]score.Counts{
+		"negative":         {N: -1, Covered: -1, Exact: -1, Normalised: -1, TrivialMatches: -1},
+		"covered over n":   {N: 1, Covered: 2},
+		"normalised over":  {N: 2, Covered: 1, Normalised: 2},
+		"exact over":       {N: 2, Covered: 2, Exact: 2, Normalised: 1},
+		"trivial over":     {N: 2, Covered: 2, Normalised: 1, TrivialMatches: 2},
+		"negative n alone": {N: -1},
+		"negative exact":   {N: 1, Exact: -1},
+		"negative trivial": {N: 1, TrivialMatches: -1},
+	} {
+		bad := *good
+		bad.Summary.NoErrorTests = c
+		if publishCheck(t, flags, marshal(t, &bad)) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// TestPublishCheckErrorsQuoted: an error cannot put the file's bytes, or its
+// name's, on a line of their own in a CI log.
+func TestPublishCheckErrorsQuoted(t *testing.T) {
+	_, flags, good := publishRepo(t)
+	js := marshal(t, good)
+	for name, c := range map[string]string{
+		"syntax":     "\x1b",
+		"wrong type": `{"statuses":{"\n::error::x\u001b":"y"}}`,
+		"big number": strings.Replace(js, `"tests":2`, `"tests":1e999`, 1),
+		"field name": `{"\n::error::x\u001b":1,` + js[1:],
+		"status":     strings.Replace(js, `"ok":1`, `"\n::error::x":1`, 1),
+	} {
+		err := publishCheck(t, flags, c)
+		if err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
+			t.Errorf("%s: %q", name, err)
+		}
+	}
+	err := cmdPublishCheck(append(flags, filepath.Join(t.TempDir(), "a\n::error::\x1b")))
+	if err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Errorf("missing file: %q", err)
+	}
+}
+
 // TestCheckerVersion: the version the repository pins is recorded and cannot
 // be replaced, and publish-check holds a summary to it.
 func TestCheckerVersion(t *testing.T) {
@@ -212,6 +312,16 @@ func TestCheckerVersion(t *testing.T) {
 		{"pinned", "1.0", "2.0", "", false},
 		{tsgoAdapter, "", "", repo.lock.Tag + " (" + repo.lock.Commit + ")", true},
 		{tsgoAdapter, "", "v2", "", false},
+		{"x", "", "latest", "", false},
+		{"x", "", "Main", "", false},
+		{"x", "", "HEAD", "", false},
+		{"x", "", "master", "", false},
+		{"x", "", "refs/heads/main", "", false},
+		{"x", "", "main (abc1234)", "", false},
+		{"pinned", "latest", "", "", false},
+		{"x", "", "release/ezno-0.0.23 (f270633a)", "release/ezno-0.0.23 (f270633a)", true},
+		{"x", "", "mainline-1.0", "mainline-1.0", true},
+		{"x", "", "0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef01234567", true},
 	} {
 		got, err := checkerVersion(&adapter.Adapter{Name: tc.name, Version: tc.pinned}, repo.lock, tc.given)
 		if got != tc.want || (err == nil) != tc.ok {
