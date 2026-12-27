@@ -18,6 +18,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,12 +181,107 @@ func build(c *common, co *corpus.Corpus, out *reference.Outputs) (*Counts, error
 	}
 	// A filtered build does not see every record.
 	if c.filter == "" {
-		if dead := reference.UnappliedSpanCorrections(l.Commit, counts.Total.AppliedCorrections); len(dead) > 0 {
-			return nil, fmt.Errorf("%d listed span corrections match no record (unknown id, or wrong text or old span), first: %s",
-				len(dead), strings.Join(dead[:min(len(dead), 10)], ", "))
+		if err := checkSpanList(l.Commit, counts.Total.AppliedCorrections); err != nil {
+			return nil, err
 		}
 	}
 	return counts, nil
+}
+
+// checkSpanList fails if a listed span correction is not among applied.
+func checkSpanList(commit string, applied []string) error {
+	dead := reference.UnappliedSpanCorrections(commit, applied)
+	if len(dead) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d listed span corrections match no record (unknown id, or wrong text or old span), first: %s",
+		len(dead), strings.Join(dead[:min(len(dead), 10)], ", "))
+}
+
+// claimName marks an output directory as one run's while it writes there.
+const claimName = ".harness-claim"
+
+// outputNames is everything reference and selfcheck write into --out.
+var outputNames = []string{"types", "tests", "queries", "counts.json"}
+
+// writeOutput claims dir, which must not exist or be empty, and runs write,
+// which fills the directory it is given: dir with its symlinks resolved. If
+// write fails, outputNames are removed from it, so the files of a failed
+// reference cannot be taken for good ones; a partial (--filter) run is for
+// debugging and keeps them.
+func writeOutput(dir string, partial bool, write func(dir string) error) (err error) {
+	dir, created, err := claimDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		failed := err != nil && !partial
+		if failed {
+			if rmErr := discard(dir); rmErr != nil {
+				err = errors.Join(err, fmt.Errorf("removing the output of the failed run: %w", rmErr))
+			}
+		}
+		// The claim goes last, so no other run starts during the removal.
+		if rmErr := os.Remove(filepath.Join(dir, claimName)); rmErr != nil {
+			err = errors.Join(err, rmErr)
+		}
+		if failed && created {
+			// Not empty means someone else put something there.
+			if rmErr := os.Remove(dir); rmErr != nil && !errors.Is(rmErr, fs.ErrExist) {
+				err = errors.Join(err, rmErr)
+			}
+		}
+	}()
+	return write(dir)
+}
+
+// claimDir creates dir if needed and claims it for this run. It returns the
+// directory to write, with symlinks resolved once, so that a link repointed
+// later redirects neither the writes nor the removal.
+func claimDir(dir string) (resolved string, created bool, err error) {
+	// The writers clean their paths, so what is checked must be clean too:
+	// "x/missing/.." cannot be listed, but writes to x.
+	dir = filepath.Clean(dir)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", false, err
+	}
+	switch err := os.Mkdir(dir, 0o755); {
+	case err == nil:
+		created = true
+	case !errors.Is(err, fs.ErrExist):
+		return "", false, err
+	}
+	if resolved, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", false, err
+	}
+	if err := emptyDir(resolved); err != nil {
+		return "", false, err
+	}
+	claim := filepath.Join(resolved, claimName)
+	f, err := os.OpenFile(claim, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return "", false, fmt.Errorf("%s: another run is writing there; if none is, delete %s", dir, claim)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	// List again: another run may have finished since the first look.
+	ents, err := os.ReadDir(resolved)
+	if err == nil && len(ents) > 1 {
+		err = fmt.Errorf("%s is not empty", dir)
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", false, errors.Join(err, os.Remove(claim))
+	}
+	return resolved, created, nil
+}
+
+// discard removes what a run writes into dir, and nothing else.
+func discard(dir string) (err error) {
+	for _, name := range outputNames {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(dir, name)))
+	}
+	return err
 }
 
 func emptyDir(dir string) error {
@@ -211,9 +307,13 @@ func cmdReference(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := emptyDir(c.out); err != nil {
-		return err
-	}
+	return writeOutput(c.out, c.filter != "", func(dir string) error {
+		c.out = dir
+		return writeReference(c, co)
+	})
+}
+
+func writeReference(c *common, co *corpus.Corpus) error {
 	d := reference.DirSink(c.out)
 	counts, err := build(c, co, &reference.Outputs{Answers: d, Inputs: d})
 	if err != nil {
@@ -302,12 +402,20 @@ func cmdSelfcheck(args []string) error {
 	if err != nil {
 		return err
 	}
+	if c.out == "" {
+		return selfcheck(c, co)
+	}
+	return writeOutput(c.out, c.filter != "", func(dir string) error {
+		c.out = dir
+		return selfcheck(c, co)
+	})
+}
+
+// selfcheck scores the reference against itself, writing it to c.out if set.
+func selfcheck(c *common, co *corpus.Corpus) error {
 	out := &reference.Outputs{}
 	var next reference.Sink
 	if c.out != "" {
-		if err := emptyDir(c.out); err != nil {
-			return err
-		}
 		next = reference.DirSink(c.out)
 		out.Inputs = next
 	}
