@@ -55,19 +55,19 @@ func TestSite(t *testing.T) {
 	}
 }
 
-func TestSiteNormalizesOutput(t *testing.T) {
-	dir, out, args, good := siteRepo(t)
-	p := filepath.Join(dir, "summary.json")
-	writeFile(t, p, marshal(t, good))
-	if err := os.Mkdir(out, 0o755); err != nil {
-		t.Fatal(err)
-	}
+func TestSiteOutputDir(t *testing.T) {
+	dir := t.TempDir()
 	sep := string(filepath.Separator)
-	if err := cmdSite(append(args, "--out", out+sep+"."+sep, p)); err != nil {
-		t.Fatal(err)
+	out := dir + sep + "." + sep
+	got, err := siteOutputDir(out)
+	if err != nil || got != dir {
+		t.Errorf("siteOutputDir(%q) = %q, %v, want %q, nil", out, got, err, dir)
 	}
-	if _, err := os.Stat(filepath.Join(out, "index.html")); err != nil {
-		t.Fatal(err)
+
+	writeFile(t, filepath.Join(dir, "keep.txt"), "keep")
+	got, err = siteOutputDir(out)
+	if want := dir + " is not empty"; got != "" || err == nil || err.Error() != want {
+		t.Errorf("siteOutputDir(%q) = %q, %v, want empty path and error %q", out, got, err, want)
 	}
 }
 
