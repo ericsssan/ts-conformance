@@ -12,8 +12,9 @@ suites            = ["compiler", "conformance"]
 selfcheck_commit         = "1e4744d68260a7cb91b62b12edc3f6a2187faaf1"
 selfcheck_max_unanchored = 678
 selfcheck_max_misaligned = 3
-# Sent queries the tsgo self-check through the protocol may leave unanswered
-# (tools/span-dumper/README.md says which). It may give no differing answer.
+# Unanswered reference entries the tsgo protocol self-check allows after
+# subtracting unanchored entries. Includes entries never sent, for example
+# those in skipped tests. Every answer must match the reference.
 selfcheck_max_declined   = 6
 # sha256 of the uncompressed tar inside each reference archive built by
 # `harness archive` at this pin. The tar bytes depend only on the content,

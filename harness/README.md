@@ -64,7 +64,7 @@ The command publishes nothing: see the [launch rule](../docs/DESIGN.md#9-milesto
 ## Test inputs
 
 - Options per variant follow the runner's `extractCompilerSettings` and `GetFileBasedTestConfigurations`: every `// @name: value` (names lower-cased, one trailing `;` dropped), with the options named in the variant (`foo(strict=true,target=es2015)`) set to the variant's values. A variant value the test does not list (or cover with `*`) is counted as `variant_mismatch` and fails the self-check. Values are sent as written; `filename`, `symlink` and `link` are file directives, not options.
-- Files are sent by absolute virtual path, rooted at `/.src` or `// @currentDirectory`; a later file with the same path replaces the earlier one, as in the runner's map. `// @symlink` links are listed separately.
+- Files are sent by absolute virtual path, rooted at `/.src` or `// @currentDirectory`; a later file with the same path replaces the earlier one, as in the runner's map. Links from `// @symlink` and `// @link: target -> link` are listed separately.
 - A test whose file, symlink or directory name has a `..` segment, a NUL byte or a backslash is written with status `invalid-path` and no files (DESIGN.md 3.2).
 - Lib files: the inputs manifest lists every `tsc/internal/bundled/libs/*.d.ts` at the pin with its git blob id, read from the pinned tree (no blob fetch). The runner mounts them from the pin, read-only at `/pinned-lib` (see Container sandbox).
 
@@ -95,11 +95,11 @@ Before any git call on a reused checkout the harness reads `.git/config` and `co
 
 Output the adapter writes after its reply is a protocol error if it arrived with the reply; if it arrives later, the adapter is restarted before the next request so the stray line is never read as the next test's reply. After `max_consecutive_failures` tests in a row end with the adapter killed, the run stops.
 
-A reply must be one JSON object with exactly `test`, `status` and `results`, for the test asked, with an adapter status (`ok`, `crash`, `parse-error`, `unsupported-options`) and results only with `ok`; result ids follow the rules in `internal/score`. Anything else is `protocol-error`. After a limit, a protocol error or the adapter exiting (`crash`), the group is killed and the adapter restarted for the next test.
+A reply must be one JSON object with exactly `test`, `status` and `results`, for the test asked, with an adapter status (`ok`, `crash`, `parse-error`, `unsupported-options`) and results only with `ok`. The decoder rejects repeated `results` fields and replies with more results than sent queries. Result ids follow the rules in `internal/score`. Invalid replies are scored as `protocol-error`. After a limit, a protocol error or the adapter exiting (`crash`), the group is killed and the adapter restarted for the next test.
 
 Options are sent as JSON string values, as written in the test (`// @target: es5` is `"target": "es5"`); they never pass through a shell. Before sending, the runner checks option names (lower-case identifiers) and values (no NUL or line break, at most 4 KiB) and checks each option the pinned corpus uses against an option table (`internal/runner/options.go`): booleans are `true` or `false`, enums (`target`, `module`, ...) one word, lists (`lib`, `types`, ...) comma-separated words or paths, numbers digits. Other names (harness directives, deliberate unknown options in tests) get the generic checks only. Every file, symlink and query path must be absolute with no `..` segment, NUL or backslash.
 
-**Adapter output is untrusted.** Its stderr, and any detail or reason the harness prints, is printed only as Go-quoted ASCII strings, one per line (`internal/safetext`), so ANSI escapes, invalid UTF-8 and GitHub `::` workflow commands never reach a terminal or a CI log. At most 10 stderr lines per test and 50 tests are logged per run, and none with `--no-test-log`.
+**Adapter output is untrusted.** Its stderr, and any detail or reason the harness prints, is printed only as Go-quoted ASCII strings, one per line (`internal/safetext`), so ANSI escapes, invalid UTF-8 and GitHub `::` workflow commands never reach a terminal or a CI log. Per-test error detail is capped at 512 bytes before quoting. At most 10 stderr lines per test and 50 tests are logged per run, and none with `--no-test-log`.
 
 ### Container sandbox
 

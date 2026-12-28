@@ -379,14 +379,9 @@ func (r *Runner) outcome(ids []string, status, detail string) *Outcome {
 // parse checks one reply line. ok is false on a protocol error, after which
 // the adapter is restarted.
 func (r *Runner) parse(test string, ids []string, line []byte) (*Outcome, bool) {
-	var rep Reply
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rep); err != nil {
-		return r.outcome(ids, score.StatusProtocolError, "reply is not valid JSON: "+err.Error()), false
-	}
-	if dec.More() {
-		return r.outcome(ids, score.StatusProtocolError, "more than one JSON value on the reply line"), false
+	rep, err := decodeReply(line, len(ids))
+	if err != nil {
+		return r.outcome(ids, score.StatusProtocolError, "invalid reply: "+err.Error()), false
 	}
 	if rep.Test != test {
 		return r.outcome(ids, score.StatusProtocolError, fmt.Sprintf("reply for test %q, asked %q", rep.Test, test)), false
@@ -405,6 +400,75 @@ func (r *Runner) parse(test string, ids []string, line []byte) (*Outcome, bool) 
 		return r.outcome(ids, status, err.Error()), false
 	}
 	return &Outcome{Status: status, Answers: ans, Stderr: r.stderr.bytes()}, true
+}
+
+func decodeReply(line []byte, maxResults int) (Reply, error) {
+	var rep Reply
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	tok, err := dec.Token()
+	if err != nil {
+		return Reply{}, err
+	}
+	if tok != json.Delim('{') {
+		return Reply{}, errors.New("reply must be a JSON object")
+	}
+	seenResults := false
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return Reply{}, err
+		}
+		name := key.(string) // Token returns a string for an object key.
+		switch {
+		case strings.EqualFold(name, "test"):
+			err = dec.Decode(&rep.Test)
+		case strings.EqualFold(name, "status"):
+			err = dec.Decode(&rep.Status)
+		case strings.EqualFold(name, "results"):
+			if seenResults {
+				return Reply{}, errors.New("duplicate results field")
+			}
+			seenResults = true
+			rep.Results, err = decodeResults(dec, maxResults)
+		default:
+			return Reply{}, fmt.Errorf("unknown field %q", name)
+		}
+		if err != nil {
+			return Reply{}, err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return Reply{}, err
+	}
+	if len(bytes.Trim(line[dec.InputOffset():], " \t\r\n")) > 0 {
+		return Reply{}, errors.New("unexpected data after reply object")
+	}
+	return rep, nil
+}
+
+func decodeResults(dec *json.Decoder, maxResults int) ([]score.Result, error) {
+	tok, err := dec.Token()
+	if err != nil || tok == nil { // null is an empty result list
+		return nil, err
+	}
+	if tok != json.Delim('[') {
+		return nil, errors.New("results must be an array or null")
+	}
+	var results []score.Result
+	for dec.More() {
+		// Check before decoding another result or growing the slice.
+		if len(results) == maxResults {
+			return nil, fmt.Errorf("more results than queries (%d)", maxResults)
+		}
+		var result score.Result
+		if err := dec.Decode(&result); err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+	_, err = dec.Token()
+	return results, err
 }
 
 // readLine reads one '\n'-terminated line of at most lineMax bytes (newline

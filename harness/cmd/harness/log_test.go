@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
 	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
 	"github.com/ericsssan/ts-conformance/harness/internal/reference"
+	"github.com/ericsssan/ts-conformance/harness/internal/runner"
 	"github.com/ericsssan/ts-conformance/harness/internal/score"
 )
 
@@ -33,6 +36,33 @@ func captureLog(t *testing.T, f func()) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestProtocolErrorDetailLog(t *testing.T) {
+	status := strings.Repeat("x", 600) + "omitted-tail"
+	response := fmt.Sprintf(`{"test":"compiler/a","status":%q,"results":[]}`, status)
+	r, err := runner.New([]string{"/bin/sh", "-c", `read -r request; printf '%s\n' "$1"`, "mock", response},
+		nil, nil, runner.Limits{Timeout: 2 * time.Second, MemoryBytes: 1 << 30, StdoutBytes: 1024, LineBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	sink := &runSink{
+		ans: &protocolAnswerer{r: r}, input: &reference.TestInput{Test: "compiler/a"},
+		sum: &RunSummary{Statuses: map[string]int{}},
+	}
+	log := captureLog(t, func() {
+		if err := sink.run(nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	prefix := `"compiler/a": protocol-error `
+	quoted, ok := strings.CutPrefix(strings.TrimSuffix(log, "\n"), prefix)
+	detail, err := strconv.Unquote(quoted)
+	if !ok || err != nil || !strings.HasPrefix(detail, `unknown status "xxx`) || !strings.HasSuffix(detail, "...") ||
+		len(detail) != maxLoggedDetailBytes || strings.Contains(detail, "omitted-tail") {
+		t.Errorf("expected a truncated and quoted protocol error, got %q", log)
+	}
 }
 
 // TestBaselinesToolOutput: a baselines tool's output is not logged when the

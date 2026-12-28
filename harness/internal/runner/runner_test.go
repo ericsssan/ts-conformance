@@ -62,6 +62,8 @@ func fake(mode string) {
 			os.Stdout.WriteString(`{"test":"` + req.Test + `","status":"ok","results":[],"extra":1}` + "\n")
 		case "badstatus":
 			reply(Reply{Test: req.Test, Status: "fine"})
+		case "fixedreply":
+			fmt.Fprintln(os.Stdout, req.Options["reply"])
 		case "parse":
 			reply(Reply{Test: req.Test, Status: "parse-error"})
 		case "crashstatus":
@@ -154,6 +156,45 @@ func TestStatuses(t *testing.T) {
 		if o, err := r.Run(req("compiler/b", map[string]string{"mode": "ok"})); err != nil || o.Status != "ok" {
 			t.Errorf("after %s: %+v %v", mode, o, err)
 		}
+	}
+}
+
+func TestReplyResultLimit(t *testing.T) {
+	r := newRunner(t, "fixedreply")
+	for _, tc := range []struct {
+		name, reply, status, detail string
+		queries                     int
+	}{
+		{"exact limit", `{"results":[{"id":"q1","type":"number"},{"id":"q2","type":null}],"test":"compiler/a","status":"ok"}`, "ok", "", 2},
+		{"zero queries", `{"test":"compiler/a","status":"ok","results":[]}`, "ok", "", 0},
+		{"null results", `{"test":"compiler/a","status":"ok","results":null}`, "ok", "", 0},
+		{"over limit", `{"test":"compiler/a","status":"ok","results":[{"id":"q1","type":"number"},{"id":"q2","type":"string"}]}`, "protocol-error", "more results than queries (1)", 1},
+		{"result without queries", `{"test":"compiler/a","status":"ok","results":[{"id":"q1","type":null}]}`, "protocol-error", "more results than queries (0)", 0},
+		{"extra result not decoded", `{"test":"compiler/a","status":"ok","results":[{"id":"q1","type":"number"},{"id":"q2","type":10}]}`, "protocol-error", "more results than queries (1)", 1},
+		{"unknown result field", `{"test":"compiler/a","status":"ok","results":[{"id":"q1","type":null,"extra":true}]}`, "protocol-error", "unknown field", 1},
+		{"duplicate id within limit", `{"test":"compiler/a","status":"ok","results":[{"id":"q1","type":"number"},{"id":"q1","type":null}]}`, "protocol-error", "answered twice", 2},
+		{"duplicate results field", `{"test":"compiler/a","status":"ok","results":[],"results":[]}`, "protocol-error", "duplicate results field", 0},
+		{"results with non-ok status", `{"test":"compiler/a","status":"parse-error","results":[{"id":"q1","type":null}]}`, "protocol-error", "results with status", 1},
+		{"trailing JSON", `{"test":"compiler/a","status":"ok","results":[]} {}`, "protocol-error", "unexpected data", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := req("compiler/a", map[string]string{"reply": tc.reply})
+			req.Queries = req.Queries[:tc.queries]
+			o, err := r.Run(req)
+			if err != nil || o.Status != tc.status || !strings.Contains(o.Detail, tc.detail) {
+				t.Fatalf("outcome %+v, error %v, want %s with %q", o, err, tc.status, tc.detail)
+			}
+			if tc.name == "exact limit" && (o.Answers["q1"].Type == nil || *o.Answers["q1"].Type != "number" || o.Answers["q2"].Type != nil) {
+				t.Errorf("answers %+v", o.Answers)
+			}
+			if o.Status == "protocol-error" {
+				for _, q := range req.Queries {
+					if a := o.Answers[q.ID]; a.Type != nil || a.Reason != "protocol-error" {
+						t.Errorf("%s: got %+v, want an unanswered query", q.ID, a)
+					}
+				}
+			}
+		})
 	}
 }
 
