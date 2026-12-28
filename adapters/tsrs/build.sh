@@ -4,7 +4,8 @@
 #
 #   build.sh <docker|podman> <empty work directory>
 #
-# Writes <work>/adapter/bin/tsrs-test and <work>/checker-version. The fetch
+# Writes <work>/adapter/bin/tsrs-test, the empty list it reads under
+# <work>/adapter/src, and <work>/checker-version. The fetch
 # step has the network and runs no build scripts; the build step runs them
 # and has no network. Neither gets the checkout, the runner's environment or
 # a token.
@@ -35,7 +36,7 @@ sandbox() {
 		--read-only --cap-drop ALL --security-opt no-new-privileges \
 		--pids-limit 2048 --memory 14g --memory-swap 14g \
 		--tmpfs /tmp:size=2g -e HOME=/tmp -e CARGO_HOME=/cargo \
-		-e RUSTUP_TOOLCHAIN=$rust -w /src "$@"
+		-e RUSTUP_TOOLCHAIN=$rust "$@"
 }
 # Rootless podman maps the caller's uid only with keep-id.
 userns=
@@ -44,7 +45,7 @@ userns=
 # The commit is checked, so the source is what the pin names. .cargo
 # directories could name commands for cargo to run, so they are removed
 # (DESIGN.md 3.2).
-sandbox -v "$work/src:/src" -v "$work/cargo:/cargo" -v "$work/tools:/tools" \
+sandbox -v "$work/src:/src" -w /src -v "$work/cargo:/cargo" -v "$work/tools:/tools" \
 	-e COMMIT=$commit -e CMAKE=$cmake -e ARCH=$arch -e SHA=$sha "$image" sh -euc '
 	export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
 	git init -q .
@@ -58,7 +59,9 @@ sandbox -v "$work/src:/src" -v "$work/cargo:/cargo" -v "$work/tools:/tools" \
 	tar -xzf /tmp/cmake.tar.gz -C /tools --strip-components=1
 	cargo fetch --locked'
 
-sandbox --network none -v "$work/src:/src:ro" -v "$work/cargo:/cargo" -v "$work/tools:/tools:ro" \
+# tsrs-test reads testdata/known-differences.txt under the directory it was
+# compiled in, so compile where the run sandbox mounts the adapter.
+sandbox --network none -v "$work/src:/adapter/src:ro" -w /adapter/src -v "$work/cargo:/cargo" -v "$work/tools:/tools:ro" \
 	-v "$work/target:/target" "$image" sh -euc '
 	export PATH="/tools/bin:$PATH"
 	cargo build --release --locked --offline -j 4 --target-dir /target -p tsrs_testrunner --bin tsrs-test
@@ -70,4 +73,8 @@ bin=$work/target/tsrs-test-copy
 [ -f "$bin" ] && [ ! -L "$bin" ] && [ -z "$(find "$bin" -links +1)" ] ||
 	{ echo "build.sh: no plain binary at $bin" >&2; exit 1; }
 cp "$bin" "$work/adapter/bin/tsrs-test"
+# The list names differences from baselines, which the run has none of, so
+# it is empty. The crate directory is there for the ".." in the path.
+mkdir -p "$work/adapter/src/crates/tsrs_testrunner" "$work/adapter/src/testdata"
+: >"$work/adapter/src/testdata/known-differences.txt"
 echo "$tag ($(echo $commit | cut -c1-8))" >"$work/checker-version"
