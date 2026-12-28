@@ -110,8 +110,8 @@ func mountLibs(c *runner.Container, dir string, libs map[string][]byte) error {
 const tsgoAdapter = "tsgo"
 
 // protocolSelfCheckFailures lists why the tsgo row fails: any answer that is
-// not byte-equal to the reference, or more sent queries without an answer
-// than corpus.lock allows. A filtered run does not apply the allowance.
+// not byte-equal to the reference, or more unanswered entries after excluding
+// unanchored entries than corpus.lock allows. A filtered run skips the allowance.
 func protocolSelfCheckFailures(s score.Summary, unanchored int, lim lock.SelfCheckLimits, partial bool) []string {
 	var f []string
 	a := s.All
@@ -122,7 +122,7 @@ func protocolSelfCheckFailures(s score.Summary, unanchored int, lim lock.SelfChe
 		f = append(f, fmt.Sprintf("tsgo gave %d answers that differ from the reference", a.Covered-a.Exact))
 	}
 	if declined := a.N - unanchored - a.Covered; !partial && declined > lim.MaxDeclined {
-		f = append(f, fmt.Sprintf("tsgo declined %d sent queries > %d", declined, lim.MaxDeclined))
+		f = append(f, fmt.Sprintf("tsgo left %d entries unanswered after excluding unanchored entries (limit %d)", declined, lim.MaxDeclined))
 	}
 	return f
 }
@@ -182,7 +182,10 @@ type runSink struct {
 	arch *pinArchives
 }
 
-const maxLoggedTests = 50
+const (
+	maxLoggedTests       = 50
+	maxLoggedDetailBytes = 512
+)
 
 func (s *runSink) Put(name string, data []byte) error {
 	if s.arch != nil {
@@ -282,7 +285,11 @@ func (s *runSink) run(qs []reference.Query) error {
 		// Adapter output is untrusted: every line is quoted, so escapes
 		// and `::` workflow commands never reach a terminal or CI log.
 		s.logged++
-		logf(fmt.Sprintf("%s: %s %s", safetext.Quote(in.Test), o.Status, safetext.Quote(o.Detail)))
+		detail := o.Detail
+		if len(detail) > maxLoggedDetailBytes {
+			detail = detail[:maxLoggedDetailBytes-3] + "..."
+		}
+		logf(fmt.Sprintf("%s: %s %s", safetext.Quote(in.Test), o.Status, safetext.Quote(detail)))
 		for _, l := range safetext.Lines(o.Stderr, 10) {
 			logf("  stderr " + l)
 		}
