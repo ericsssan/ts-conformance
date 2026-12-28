@@ -47,6 +47,14 @@ Every command first loads and validates `corpus.lock` and `harness.toml` (`--loc
 
 `.github/workflows/weekly.yml` is generated from `adapters/` by `internal/workflow`, one job per adapter; `go test ./harness/internal/workflow -update` rewrites it, and the unit tests fail if the committed file differs. Each job runs `adapters/<name>/build.sh docker <work>`, which pins the checker and checks the hash of what it downloads, then `harness run` in the container sandbox. It runs on Mondays at 04:00 UTC, on manual dispatch and, with `--sample 20`, on pull requests that touch the harness or an adapter. Jobs have a read-only token, no secrets and no cache. A full run is checked with `publish-check`. No results are kept or published until the [launch rule](../docs/DESIGN.md#9-milestones) is met: the summary stays on the runner, nothing is uploaded and the printed numbers are dropped. The jobs run with `--no-test-log`, so the `run` step logs no test name and no checker output. A failed run logs its errors and exit status and, where it got as far as scoring, how many tests ended with each status. Workflow commands are turned off while an adapter builds. The build steps print their own output; ezno's runs the adapter's unit tests, so its log has their `cargo test` names.
 
+## Results pages
+
+```sh
+harness/harness site --commit "$(git rev-parse HEAD)" --out <dir> <run dir>/summary.json...
+```
+
+Builds the overview, one page per checker and the methodology as static HTML in `<dir>`, which must not exist or be empty. It takes only summaries that `publish-check` accepts against this checkout, so a local, sampled or filtered run is refused. `--commit` is the commit the runs were made from, shown in the reproduce commands. Each page starts with the Disclaimer section of `README.md`, sets the Content-Security-Policy of DESIGN.md 6 and loads nothing but its own stylesheet; every value is escaped by `html/template`. An adapter needs a `scope` in its `adapter.toml`. The command publishes nothing: see the [launch rule](../docs/DESIGN.md#9-milestones).
+
 ## Test inputs
 
 - Options per variant follow the runner's `extractCompilerSettings` and `GetFileBasedTestConfigurations`: every `// @name: value` (names lower-cased, one trailing `;` dropped), with the options named in the variant (`foo(strict=true,target=es2015)`) set to the variant's values. A variant value the test does not list (or cover with `*`) is counted as `variant_mismatch` and fails the self-check. Values are sent as written; `filename`, `symlink` and `link` are file directives, not options.

@@ -1,0 +1,31 @@
+{{define "methodology.html"}}{{template "head" .}}<h2>Reference</h2>
+<p>The reference is the type TypeScript 7 (tsgo) prints in the <code>.types</code> baselines of its compiler and conformance tests: every expression, identifier and declaration name. The harness parses the committed baselines and gives each entry a span in the test's source. Entries whose split or position cannot be decided by the text are flagged ambiguous; entries with no span are never sent to a checker and count as no answer for every checker.</p>
+<h2>Metrics</h2>
+<p>The denominator is every reference entry: none is dropped because a checker crashed, timed out, did not parse a file or could not find a node.</p>
+<dl>
+<dt>Coverage</dt><dd>Entries with any type.</dd>
+<dt>Exact match</dt><dd>The type string is byte-equal to TypeScript's.</dd>
+<dt>Normalised match</dt><dd>Equal after one normaliser is applied to both sides: it collapses whitespace, sorts union and intersection members where their order has no meaning, and treats <code>;</code> and <code>,</code> between object type members alike.</dd>
+<dt>Precision</dt><dd>Normalised matches among the answers given.</dd>
+<dt>Unambiguous</dt><dd>The same metric without the ambiguous and unanchored entries.</dd>
+</dl>
+<h2>How a checker is run</h2>
+<p>Each adapter runs in a container with no network and a read-only file system, limited to {{.TimeoutSecs}} seconds and {{.MemoryBytes}} bytes of memory per test. It is given the test's files and options and the positions to type, never the expected types. Every checker gets the same limits and scoring.</p>
+<h2>Limitations</h2>
+<ul>
+<li>A type string is how TypeScript chooses to display a type. Two checkers can compute the same type and display it differently, so a match measures agreement with TypeScript's display, not correctness.</li>
+<li>Agreement with TypeScript is not soundness. A checker that is deliberately stricter or more precise will show mismatches where it is arguably right.</li>
+<li>The corpus is TypeScript's regression suite, not a sample of real code. A percentage is not the share of projects a checker works on.</li>
+<li>The tests and the expected types are public, so a checker can be tuned to them, or could embed them.</li>
+<li>Tests set many compiler options and use TypeScript's lib files. A checker that ignores options or ships its own definitions loses points for that alone.</li>
+</ul>
+<h2>Disclosure</h2>
+<p>The maintainer of ts-conformance also maintains ez-checker, which is developed against this corpus. Every checker goes through the same adapter rules and scoring, and checkers are listed alphabetically. Criticism and corrections are welcome through an <a href="{{.Project}}/issues">issue</a> or pull request.</p>
+<h2>Reproduce</h2>
+<p>From a checkout of <a href="{{.Project}}">ts-conformance</a> at <code>{{.Commit}}</code>:</p>
+<pre><code>{{range .References}}{{.Reproduce}}
+
+{{end}}{{range .Rows}}{{.Reproduce}}
+
+{{end}}</code></pre>
+{{template "foot" .}}{{end}}

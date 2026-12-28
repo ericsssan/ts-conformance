@@ -15,5 +15,7 @@ output_suffix = ".types.actual"
 # tsrs-test links the C library dynamically; build it on Debian bookworm. The
 # digest is of the bookworm-slim multi-arch index, not of one platform.
 image       = "docker.io/library/debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
+# The checker's own stated scope, shown on the site.
+scope       = "A Rust port of the TypeScript 7 compiler and language server, with a stated goal of 100% conformance."
 lib         = "own"
 maintainers = []

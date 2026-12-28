@@ -116,7 +116,7 @@ Each checker is driven by an adapter: an executable that speaks a small JSON pro
 
 ```
 adapters/<checker>/
-  adapter.toml   # repo, ref policy, toolchain, build command, run command, limits, maintainers
+  adapter.toml   # repo, ref policy, toolchain, build command, run command, limits, maintainers, scope
   README.md      # what the adapter does, what the checker cannot do, known caveats
   ...            # adapter source if the checker has no suitable entry point of its own
 ```
@@ -130,6 +130,7 @@ toolchain   = { name = "rust", version = "1.89.0", url = "https://...", sha256 =
 build       = "cargo build --release -j 4"
 run         = "target/release/example-checker-adapter"
 lib         = "typescript"         # or "own" if it ships its own lib definitions
+scope       = "..."                # the checker's own stated scope, one line
 maintainers = ["@handle"]          # people who reviewed the adapter
 # exceptions = { ... }             # only at the checker maintainers' request, with a link to it
 ```
@@ -345,7 +346,6 @@ corpus.lock
 harness/            # reference parser, runner, scorer, normaliser, span verifier
 tools/span-dumper/  # pinned Tier 2 dumper source and build script
 adapters/<name>/
-site/               # static site generator and templates
 docs/
 .github/workflows/
 ```
@@ -393,14 +393,16 @@ Summaries are committed to a `data` branch, which is the history. Nothing in the
 Every result page shows the command that reproduces it:
 
 ```
-harness run --pin <pin> --adapter <name> --checker-ref <commit> [--filter <test pattern>]
+harness run --adapter <name> --build <dir> [--checker-version <tag or commit>] [--filter <test pattern>] --out <dir>
 ```
+
+The pin comes from the checkout, so the page gives the commit to check out and the adapter's build command too.
 
 The same limits apply locally where the machine supports them (3.2), with at most 4 worker threads.
 
 ## 6. Results site
 
-A static site on GitHub Pages, built from the `data` branch by a script in `site/`. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
+A static site on GitHub Pages, built from the `data` branch by `harness site` (`harness/internal/site`). So far it builds the overview, checker and methodology pages from local run summaries, without history, breakdowns, test pages, the release date of a version or a publish step. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
 
 Everything that comes from a checker or an adapter is escaped before it reaches HTML: type strings, `reason` text, test status text, and adapter README content. Type strings routinely contain `<`, `>`, `&` and quotes, and an unescaped one would be stored XSS on the Pages domain. Adapter READMEs are rendered as Markdown with raw HTML disabled. Links taken from results (run URLs, repository and commit links, links inside adapter READMEs) are emitted only if they parse as `https:` URLs; anything else is shown as text.
 

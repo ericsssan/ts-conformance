@@ -1,0 +1,11 @@
+:root { color-scheme: light dark; }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 72rem; margin: 0 auto; padding: 1rem; }
+nav a { margin-right: 1rem; }
+aside { border: 1px solid; border-radius: 4px; padding: 0 1rem; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #8888; padding: 0.3rem 0.6rem; text-align: right; vertical-align: top; }
+th:first-child, td.text { text-align: left; }
+td.text { min-width: 14rem; }
+pre { overflow-x: auto; border: 1px solid #8888; padding: 0.6rem; }
+code { overflow-wrap: anywhere; }
