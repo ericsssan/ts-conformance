@@ -365,7 +365,7 @@ func cmdRun(args []string) error {
 	fs.StringVar(&runtime, "runtime", "", "docker or podman (default: the first that answers)")
 	fs.StringVar(&image, "image", "", "container image (default: adapter.toml image)")
 	fs.StringVar(&version, "checker-version", "", "release tag or commit of the checker in --build or --baselines, when adapter.toml does not pin it; a result without one is not publishable")
-	fs.BoolVar(&noTestLog, "no-test-log", false, "log no test name and no checker stderr; a failed run logs how many tests ended with each status")
+	fs.BoolVar(&noTestLog, "no-test-log", false, "log no test name, checker stderr or baselines tool output; a failed run logs how many tests ended with each status")
 	fs.BoolVar(&unpinned, "unpinned-image", false, "accept an --image not pinned by digest (debugging only; recorded as unpinned)")
 	fs.StringVar(&baselines, "baselines", "", "baselines adapters: a directory the checker already wrote <suite>/<variant>.types into; without it the harness runs the checker UNSANDBOXED on the host, debugging only, and only with an explicit --sandbox local")
 	if err := fs.Parse(args); err != nil {
@@ -496,7 +496,7 @@ func cmdRun(args []string) error {
 			if err != nil {
 				return err
 			}
-			if ba, err = runBaselinesContainer(ad, c, co, roots, libs); err != nil {
+			if ba, err = runBaselinesContainer(ad, c, co, roots, libs, noTestLog); err != nil {
 				return err
 			}
 			sum.Image, sum.ImagePin = c.Image, "digest"
@@ -505,7 +505,7 @@ func cmdRun(args []string) error {
 			}
 			sum.Sandbox, sum.DebugOnly = ba.sandbox, sum.ImagePin != "digest"
 		} else {
-			if ba, err = newBaselinesAnswerer(ad, baselines, buildDir, sandbox, co, roots); err != nil {
+			if ba, err = newBaselinesAnswerer(ad, baselines, buildDir, sandbox, co, roots, noTestLog); err != nil {
 				return err
 			}
 			sum.Sandbox, sum.DebugOnly = ba.sandbox, true
@@ -550,10 +550,10 @@ func cmdRun(args []string) error {
 }
 
 // logFailure logs what helps to diagnose a failed run and is left out of the
-// log of a successful one: a baselines tool's output, which can hold its own
-// tables, and with noTestLog how many tests ended with each status.
+// log of a successful one: with noTestLog how many tests ended with each
+// status, else a baselines tool's output.
 func logFailure(name string, toolOutput []byte, sum *RunSummary, noTestLog bool) {
-	logTool(name, toolOutput)
+	logTool(name, toolOutput, noTestLog)
 	if noTestLog {
 		logf(fmt.Sprintf("harness run: tests %d: %s", sum.Tests, statusCounts(sum.Statuses)))
 	}
@@ -755,7 +755,7 @@ func restoreModes(dir string, roots map[string]string) {
 	}
 }
 
-func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *corpus.Corpus, roots map[string]string) (*baselinesAnswerer, error) {
+func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *corpus.Corpus, roots map[string]string, noTestLog bool) (*baselinesAnswerer, error) {
 	b := &baselinesAnswerer{commit: co.Lock.Commit, dir: dir, roots: roots, sandbox: "given"}
 	if dir == "" {
 		if sandbox != "local" {
@@ -792,7 +792,7 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 		err = cmd.Run()
 		b.output = outBuf.b
 		if err := b.accept(ad, err); err != nil {
-			logTool(ad.Name, b.output)
+			logTool(ad.Name, b.output, noTestLog)
 			return fail(err)
 		}
 		return b, nil
@@ -804,7 +804,12 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 	return b, nil
 }
 
-func logTool(name string, out []byte) {
+// logTool logs what a baselines tool printed, which can hold its own result
+// tables, so nothing of it with noTestLog.
+func logTool(name string, out []byte, noTestLog bool) {
+	if noTestLog {
+		return
+	}
 	for _, l := range safetext.Lines(out, 50) {
 		logf("  " + name + " " + l)
 	}
@@ -833,7 +838,7 @@ const toolTimeout = 30 * time.Minute
 // and the pinned lib files, all read-only, and a fresh output directory. The
 // expected answers are never mounted: in the promoted layout they sit next
 // to the tests directory, not inside it.
-func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.Corpus, roots map[string]string, libs map[string][]byte) (*baselinesAnswerer, error) {
+func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.Corpus, roots map[string]string, libs map[string][]byte, noTestLog bool) (*baselinesAnswerer, error) {
 	// 0700, so the world-writable output directory below is unreachable for
 	// other users of the host.
 	tmp, err := os.MkdirTemp("", "ts-conformance-baselines-")
@@ -922,7 +927,7 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 			if full != nil {
 				c.Kill(cmd)
 				<-done
-				logTool(ad.Name, outBuf.b)
+				logTool(ad.Name, outBuf.b, noTestLog)
 				restoreModes(b.dir, roots)
 				removeAsContainer(c, roots)
 				return fail(full)
@@ -939,7 +944,7 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	restoreModes(b.dir, roots)
 	removeAsContainer(c, roots)
 	if err := b.accept(ad, err); err != nil {
-		logTool(ad.Name, b.output)
+		logTool(ad.Name, b.output, noTestLog)
 		return fail(err)
 	}
 	return b, nil

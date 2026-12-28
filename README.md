@@ -26,7 +26,7 @@ Results will be refreshed weekly by CI against a pinned TypeScript release and p
 
 ## Status
 
-**Building M1.** The harness can fetch the pinned corpus, parse tsgo's `.types` baselines into tier 1 reference records and run the tier 1 self-check. The pinned tsgo can also be run through the adapter protocol as a [reference row](adapters/tsgo/README.md), which CI does. CI also builds and tests the [Ezno adapter](adapters/ezno/README.md). A [weekly workflow](harness/README.md#weekly-workflow) runs every adapter; no results are published.
+**Building M1.** The harness can fetch the pinned corpus, parse tsgo's `.types` baselines into tier 1 reference records and run the tier 1 self-check. The pinned tsgo can also be run through the adapter protocol as a [reference row](adapters/tsgo/README.md), which CI does. CI also builds and tests the [Ezno adapter](adapters/ezno/README.md). A [weekly workflow](harness/README.md#weekly-workflow) runs every adapter. No results are kept or published until the [launch rule](docs/DESIGN.md#9-milestones) is met.
 
 ```sh
 go build -o harness/harness ./harness/cmd/harness
@@ -42,7 +42,7 @@ See [harness/README.md](harness/README.md).
 
 ## Disclosure
 
-The maintainer of ts-conformance also maintains [ez-checker](https://github.com/ericsssan/ez-checker), one of the checkers measured here. Every checker goes through the same adapter rules and scoring, and the site orders checkers alphabetically. There are no results yet. Per-expression results will be published so anyone can check them.
+The maintainer of ts-conformance also maintains [ez-checker](https://github.com/ericsssan/ez-checker), one of the checkers measured here. Every checker goes through the same adapter rules and scoring, and the site orders checkers alphabetically. No results are published yet. Once the [launch rule](docs/DESIGN.md#9-milestones) is met, per-expression results will be published so anyone can check them.
 
 ## License
 

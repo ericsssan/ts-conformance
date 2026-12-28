@@ -19,8 +19,8 @@ const header = `# Generated from adapters/ by harness/internal/workflow. Do not 
 #   go test ./harness/internal/workflow -update
 #
 # Weekly, every adapter is run over the pinned corpus. A pull request that
-# touches the harness or an adapter runs a fixed sample instead. Nothing is
-# published: no Pages, release or data branch (DESIGN.md 5.2, 9).
+# touches the harness or an adapter runs a fixed sample instead. No results
+# are kept or published before the launch rule is met (DESIGN.md 5.2, 9).
 name: weekly
 
 on:
@@ -51,9 +51,10 @@ jobs:
 `
 
 // job is one adapter's job; NAME is the adapter and SAMPLE the pull request
-// sample. Figures go to the run's artifact: the log of a successful run has
-// none, and no test name or checker output. The build runs third-party code,
-// so workflow commands are off while it prints.
+// sample. No results are kept: the summary stays on the runner, the printed
+// numbers are dropped, and --no-test-log keeps test names and checker output
+// out of the log. The build runs third-party code, so workflow commands are
+// off while it prints.
 const job = `  NAME:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -71,7 +72,7 @@ const job = `  NAME:
         run: |
           token=$(openssl rand -hex 16)
           echo "::stop-commands::$token"
-          trap 'echo "::$token::"' EXIT
+          trap 'printf "\n::%s::\n" "$token"' EXIT
           sh adapters/NAME/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
@@ -94,26 +95,11 @@ const job = `  NAME:
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
           fi
           docker pull -q "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/NAME/adapter.toml)"
-          "$RUNNER_TEMP/harness" run "$@" >"$RUNNER_TEMP/run.txt"
+          "$RUNNER_TEMP/harness" run "$@" >/dev/null
       # A full run must be a complete run of the pinned inputs.
       - name: publish-check
         if: github.event_name != 'pull_request'
         run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
-      - name: collect the results
-        if: github.event_name != 'pull_request'
-        run: |
-          mkdir "$RUNNER_TEMP/results"
-          cp "$RUNNER_TEMP/out/summary.json" "$RUNNER_TEMP/run.txt" "$RUNNER_TEMP/results/"
-          # Results never travel without the disclaimer (DESIGN.md 6).
-          awk '/^## /{d = $0 == "## Disclaimer"} d' README.md >"$RUNNER_TEMP/results/DISCLAIMER.md"
-          [ -s "$RUNNER_TEMP/results/DISCLAIMER.md" ]
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: results-NAME
-          path: ${{ runner.temp }}/results
-          if-no-files-found: error
-          retention-days: 30
 `
 
 // Render returns the workflow for the adapters in dir, in name order. Every

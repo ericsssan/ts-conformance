@@ -162,7 +162,7 @@ func TestTextAnchor(t *testing.T) {
 // that its queries are mapped back to text anchors.
 func TestBaselinesCommit(t *testing.T) {
 	co := &corpus.Corpus{Lock: &lock.Lock{Commit: correctionPin}}
-	b, err := newBaselinesAnswerer(&adapter.Adapter{Name: "fake"}, t.TempDir(), "", "", co, nil)
+	b, err := newBaselinesAnswerer(&adapter.Adapter{Name: "fake"}, t.TempDir(), "", "", co, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

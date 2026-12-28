@@ -107,7 +107,7 @@ jobs:
         run: |
           docker pull "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/tsgo/adapter.toml)"
           "$RUNNER_TEMP/dumper/harness" run --adapter tsgo --build "$RUNNER_TEMP/dumper/adapter" \
-            --sandbox container --runtime docker --out "$RUNNER_TEMP/tsgo"
+            --sandbox container --runtime docker --out "$RUNNER_TEMP/tsgo" >/dev/null
       # A real complete run is publishable: its recomputed archive hashes,
       # image, lock, config, adapter and version all match the checkout.
       - name: publish-check

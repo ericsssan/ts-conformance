@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -35,7 +36,7 @@ func captureLog(t *testing.T, f func()) string {
 }
 
 // TestBaselinesToolOutput: a baselines tool's output is not logged when the
-// tool succeeds, and is when it fails.
+// tool succeeds, and is when it fails unless --no-test-log is given.
 func TestBaselinesToolOutput(t *testing.T) {
 	for name, tc := range map[string]struct {
 		exit   string
@@ -46,38 +47,40 @@ func TestBaselinesToolOutput(t *testing.T) {
 		"tool error":     {exit: "2", failed: true},
 		"no output file": {exit: "0", failed: true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			write := `: > "$out/compiler/a.types"; `
-			if name == "no output file" {
-				write = ""
-			}
-			dir := fakeRuntime(t, `out=$(printf '%s\n' "$@" | sed -n 's/^type=bind,src=\(.*\),dst=\/out$/\1/p')
+		for _, quiet := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s quiet %v", name, quiet), func(t *testing.T) {
+				write := `: > "$out/compiler/a.types"; `
+				if name == "no output file" {
+					write = ""
+				}
+				dir := fakeRuntime(t, `out=$(printf '%s\n' "$@" | sed -n 's/^type=bind,src=\(.*\),dst=\/out$/\1/p')
 case "$*" in
 *"/usr/bin/find /out"*) exit 0 ;;
 run*) `+write+`echo "TABLE passed 1/100"; exit `+tc.exit+` ;;
 inspect*) echo false ;;
 esac
 `)
-			var b *baselinesAnswerer
-			var err error
-			log := captureLog(t, func() { b, err = fakeBaselines(dir) })
-			if (err != nil) != tc.failed {
-				t.Fatalf("error %v", err)
-			}
-			if strings.Contains(log, "TABLE") != tc.failed {
-				t.Errorf("log:\n%s", log)
-			}
-			if err != nil {
-				return
-			}
-			defer b.stop()
-			defer b.close()
-			// The output is kept for a run that fails later.
-			log = captureLog(t, func() { logFailure("fake", b.output, &RunSummary{}, false) })
-			if !strings.Contains(log, `fake "TABLE passed 1/100"`) {
-				t.Errorf("log of a failed run:\n%s", log)
-			}
-		})
+				var b *baselinesAnswerer
+				var err error
+				log := captureLog(t, func() { b, err = fakeBaselinesLogging(dir, quiet) })
+				if (err != nil) != tc.failed {
+					t.Fatalf("error %v", err)
+				}
+				if strings.Contains(log, "TABLE") != (tc.failed && !quiet) {
+					t.Errorf("log:\n%s", log)
+				}
+				if err != nil {
+					return
+				}
+				defer b.stop()
+				defer b.close()
+				// The output is kept for a run that fails later.
+				log = captureLog(t, func() { logFailure("fake", b.output, &RunSummary{}, quiet) })
+				if strings.Contains(log, `fake "TABLE passed 1/100"`) == quiet {
+					t.Errorf("log of a failed run:\n%s", log)
+				}
+			})
+		}
 	}
 }
 

@@ -361,7 +361,7 @@ The harness language is chosen in M1. Requirements: no runtime beyond what GitHu
 
 Scoring happens only in the aggregate job, so the checker runner never holds the answers.
 
-As built so far, `weekly.yml` has Job 1 only, and it differs from the above until the aggregate job exists. `harness run` scores in the same pass, so each job builds the whole reference from the pin and holds the answers on the runner (the sandbox of 3.2 still mounts none of them). Each adapter's `build.sh` pins the checker's release and hashes, so a new release is taken by pull request, not resolved at run time (3.1). A full run's summary is kept as a run artifact; nothing is published.
+As built so far, `weekly.yml` has Job 1 only, and it differs from the above until the aggregate job exists. `harness run` scores in the same pass, so each job builds the whole reference from the pin and holds the answers on the runner (the sandbox of 3.2 still mounts none of them). Each adapter's `build.sh` pins the checker's release and hashes, so a new release is taken by pull request, not resolved at run time (3.1). Results are not kept or published until the launch rule (9) is met: the summary stays on the runner.
 
 Trust boundary in CI (see 3.3):
 
@@ -448,6 +448,6 @@ A public checker is measured without inviting its maintainers first. Their revie
 - **M3**: weekly CI and the GitHub Pages site, published under the launch rule below.
 - **M4**: per-category breakdowns and history charts.
 
-Launch rule: the site is not published, and no numbers are announced, until at least two checkers not maintained by ts-conformance's maintainer have rows. tsrs is the cheapest first one, since it already writes upstream-format baselines. Until then, results stay in CI artifacts.
+Launch rule: the site is not published, and no numbers are announced, until at least two checkers not maintained by ts-conformance's maintainer have rows. tsrs is the cheapest first one, since it already writes upstream-format baselines. Until then, results are not kept or published.
 
 Tracking: [Roadmap, #5](https://github.com/ericsssan/ts-conformance/issues/5).

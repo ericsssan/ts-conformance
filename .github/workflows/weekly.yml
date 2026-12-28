@@ -2,8 +2,8 @@
 #   go test ./harness/internal/workflow -update
 #
 # Weekly, every adapter is run over the pinned corpus. A pull request that
-# touches the harness or an adapter runs a fixed sample instead. Nothing is
-# published: no Pages, release or data branch (DESIGN.md 5.2, 9).
+# touches the harness or an adapter runs a fixed sample instead. No results
+# are kept or published before the launch rule is met (DESIGN.md 5.2, 9).
 name: weekly
 
 on:
@@ -48,7 +48,7 @@ jobs:
         run: |
           token=$(openssl rand -hex 16)
           echo "::stop-commands::$token"
-          trap 'echo "::$token::"' EXIT
+          trap 'printf "\n::%s::\n" "$token"' EXIT
           sh adapters/ez-checker/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
@@ -71,26 +71,11 @@ jobs:
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
           fi
           docker pull -q "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/ez-checker/adapter.toml)"
-          "$RUNNER_TEMP/harness" run "$@" >"$RUNNER_TEMP/run.txt"
+          "$RUNNER_TEMP/harness" run "$@" >/dev/null
       # A full run must be a complete run of the pinned inputs.
       - name: publish-check
         if: github.event_name != 'pull_request'
         run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
-      - name: collect the results
-        if: github.event_name != 'pull_request'
-        run: |
-          mkdir "$RUNNER_TEMP/results"
-          cp "$RUNNER_TEMP/out/summary.json" "$RUNNER_TEMP/run.txt" "$RUNNER_TEMP/results/"
-          # Results never travel without the disclaimer (DESIGN.md 6).
-          awk '/^## /{d = $0 == "## Disclaimer"} d' README.md >"$RUNNER_TEMP/results/DISCLAIMER.md"
-          [ -s "$RUNNER_TEMP/results/DISCLAIMER.md" ]
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: results-ez-checker
-          path: ${{ runner.temp }}/results
-          if-no-files-found: error
-          retention-days: 30
 
   ezno:
     runs-on: ubuntu-latest
@@ -109,7 +94,7 @@ jobs:
         run: |
           token=$(openssl rand -hex 16)
           echo "::stop-commands::$token"
-          trap 'echo "::$token::"' EXIT
+          trap 'printf "\n::%s::\n" "$token"' EXIT
           sh adapters/ezno/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
@@ -132,26 +117,11 @@ jobs:
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
           fi
           docker pull -q "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/ezno/adapter.toml)"
-          "$RUNNER_TEMP/harness" run "$@" >"$RUNNER_TEMP/run.txt"
+          "$RUNNER_TEMP/harness" run "$@" >/dev/null
       # A full run must be a complete run of the pinned inputs.
       - name: publish-check
         if: github.event_name != 'pull_request'
         run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
-      - name: collect the results
-        if: github.event_name != 'pull_request'
-        run: |
-          mkdir "$RUNNER_TEMP/results"
-          cp "$RUNNER_TEMP/out/summary.json" "$RUNNER_TEMP/run.txt" "$RUNNER_TEMP/results/"
-          # Results never travel without the disclaimer (DESIGN.md 6).
-          awk '/^## /{d = $0 == "## Disclaimer"} d' README.md >"$RUNNER_TEMP/results/DISCLAIMER.md"
-          [ -s "$RUNNER_TEMP/results/DISCLAIMER.md" ]
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: results-ezno
-          path: ${{ runner.temp }}/results
-          if-no-files-found: error
-          retention-days: 30
 
   tsgo:
     runs-on: ubuntu-latest
@@ -170,7 +140,7 @@ jobs:
         run: |
           token=$(openssl rand -hex 16)
           echo "::stop-commands::$token"
-          trap 'echo "::$token::"' EXIT
+          trap 'printf "\n::%s::\n" "$token"' EXIT
           sh adapters/tsgo/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
@@ -193,26 +163,11 @@ jobs:
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
           fi
           docker pull -q "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/tsgo/adapter.toml)"
-          "$RUNNER_TEMP/harness" run "$@" >"$RUNNER_TEMP/run.txt"
+          "$RUNNER_TEMP/harness" run "$@" >/dev/null
       # A full run must be a complete run of the pinned inputs.
       - name: publish-check
         if: github.event_name != 'pull_request'
         run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
-      - name: collect the results
-        if: github.event_name != 'pull_request'
-        run: |
-          mkdir "$RUNNER_TEMP/results"
-          cp "$RUNNER_TEMP/out/summary.json" "$RUNNER_TEMP/run.txt" "$RUNNER_TEMP/results/"
-          # Results never travel without the disclaimer (DESIGN.md 6).
-          awk '/^## /{d = $0 == "## Disclaimer"} d' README.md >"$RUNNER_TEMP/results/DISCLAIMER.md"
-          [ -s "$RUNNER_TEMP/results/DISCLAIMER.md" ]
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: results-tsgo
-          path: ${{ runner.temp }}/results
-          if-no-files-found: error
-          retention-days: 30
 
   tsrs:
     runs-on: ubuntu-latest
@@ -231,7 +186,7 @@ jobs:
         run: |
           token=$(openssl rand -hex 16)
           echo "::stop-commands::$token"
-          trap 'echo "::$token::"' EXIT
+          trap 'printf "\n::%s::\n" "$token"' EXIT
           sh adapters/tsrs/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
@@ -254,23 +209,8 @@ jobs:
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
           fi
           docker pull -q "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/tsrs/adapter.toml)"
-          "$RUNNER_TEMP/harness" run "$@" >"$RUNNER_TEMP/run.txt"
+          "$RUNNER_TEMP/harness" run "$@" >/dev/null
       # A full run must be a complete run of the pinned inputs.
       - name: publish-check
         if: github.event_name != 'pull_request'
         run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
-      - name: collect the results
-        if: github.event_name != 'pull_request'
-        run: |
-          mkdir "$RUNNER_TEMP/results"
-          cp "$RUNNER_TEMP/out/summary.json" "$RUNNER_TEMP/run.txt" "$RUNNER_TEMP/results/"
-          # Results never travel without the disclaimer (DESIGN.md 6).
-          awk '/^## /{d = $0 == "## Disclaimer"} d' README.md >"$RUNNER_TEMP/results/DISCLAIMER.md"
-          [ -s "$RUNNER_TEMP/results/DISCLAIMER.md" ]
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: results-tsrs
-          path: ${{ runner.temp }}/results
-          if-no-files-found: error
-          retention-days: 30
