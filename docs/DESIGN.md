@@ -168,7 +168,7 @@ The adapter replies with one JSON line:
 ```
 
 - `type: null` means the checker declined: it has no answer for that node. `reason` is free text (`unsupported`, `no-node`, `unknown`) and is shown in drill-downs.
-- Results: the harness rejects a reply with more results than queries during decoding. An id that was queried but is missing from the reply counts as declined with reason `missing`. A reply that repeats an id or contains an id that was not queried for this test is a protocol error. The whole test is scored as no answers with status `protocol-error`.
+- The harness rejects a repeated `results` field or an array with more results than sent queries during decoding. An id that was queried but is missing from the reply counts as declined with reason `missing`. A reply that repeats an id or contains an id that was not queried for this test is a protocol error. The whole test is scored as no answers with status `protocol-error`.
 - An adapter declares in `adapter.toml` any placeholder strings its checker prints when it does not know a type (for example `unknown` used as "gave up"). The harness treats those as `null` for coverage. A placeholder that is also a real answer for some expressions must not be declared; the checker's results then count as given.
 - `status` other than `ok` (`crash`, `parse-error`, `unsupported-options`) means no results for that test. The harness adds its own statuses: `timeout`, `oom`, `output-limit`, `protocol-error`, `invalid-path`.
 - When the runner detects a timeout, OOM kill or stdout limit, it kills the adapter, scores the test as no answers with the corresponding status, and restarts the adapter for the next test if the run continues.

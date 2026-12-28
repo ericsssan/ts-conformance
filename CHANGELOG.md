@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The harness rejects adapter replies with more results than sent queries during decoding and rejects repeated `results` fields. It caps logged per-test error detail at 512 bytes before quoting. The tsgo protocol self-check still allows six unanswered reference entries after subtracting unanchored entries. Entries the harness never sends, such as those in tests skipped for an invalid path, can count toward that allowance (#38).
 - The `weekly` workflow gains a `site` job, which builds the results pages from the checker jobs' summaries and uploads them as an artifact, and `harness site --results` for it, which keeps a row for a checker with no result. Both this job and the summary uploads run only when the repository variable `PUBLISH_SITE` is `true` (#3).
 - Add `harness site`, which builds the results pages (overview, checker pages, methodology) from run summaries that `publish-check` accepts. Nothing publishes them. `adapter.toml` gains `scope`, the checker's stated scope, and `publish-check` refuses a `summary.json` over 1 MiB (#3).
 - The tsrs run image is pinned to the multi-arch digest of `debian:bookworm-slim`; the old digest was the arm64 image, so the adapter did not run on x86_64 (#3).
