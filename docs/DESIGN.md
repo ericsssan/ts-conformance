@@ -402,7 +402,7 @@ The same limits apply locally where the machine supports them (3.2), with at mos
 
 ## 6. Results site
 
-A static site on GitHub Pages, built from the `data` branch by `harness site` (`harness/internal/site`). So far it builds the overview, checker and methodology pages from local run summaries, without history, breakdowns, test pages, the release date of a version or a publish step. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
+A static site on GitHub Pages, built from the `data` branch by `harness site` (`harness/internal/site`). So far it builds the overview, checker and methodology pages from run summaries, without history, breakdowns, test pages, the release date of a version or a publish step. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
 
 Everything that comes from a checker or an adapter is escaped before it reaches HTML: type strings, `reason` text, test status text, and adapter README content. Type strings routinely contain `<`, `>`, `&` and quotes, and an unescaped one would be stored XSS on the Pages domain. Adapter READMEs are rendered as Markdown with raw HTML disabled. Links taken from results (run URLs, repository and commit links, links inside adapter READMEs) are emitted only if they parse as `https:` URLs; anything else is shown as text.
 

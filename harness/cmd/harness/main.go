@@ -289,7 +289,13 @@ func discard(dir string) (err error) {
 }
 
 func emptyDir(dir string) error {
-	if ents, err := os.ReadDir(dir); err == nil && len(ents) > 0 {
+	ents, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case len(ents) > 0:
 		return fmt.Errorf("%s is not empty", dir)
 	}
 	return nil

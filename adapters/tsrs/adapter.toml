@@ -5,6 +5,8 @@
 name        = "tsrs"
 repository  = "https://github.com/oxc-project/tsrs"
 kind        = "baselines"
+# The release build.sh builds. Change the two together.
+version     = "v7.1.0 (a65767fa)"
 # `tsrs-test run` reads tests from $TSRS_TESTDATA/tests and writes
 # <suite>/<variant>.types.actual under $TSRS_TEST_RESULTS for every test that
 # differs from its baseline. The harness gives it no baselines, so it writes
@@ -16,6 +18,6 @@ output_suffix = ".types.actual"
 # digest is of the bookworm-slim multi-arch index, not of one platform.
 image       = "docker.io/library/debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 # The checker's own stated scope, shown on the site.
-scope       = "A Rust port of the TypeScript 7 compiler and language server, with a stated goal of 100% conformance."
+scope       = "A Rust port of the TypeScript 7 compiler and language server, with a stated goal of 100% conformance with TypeScript 7.1."
 lib         = "own"
 maintainers = []

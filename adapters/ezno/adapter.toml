@@ -12,6 +12,6 @@ run         = ["{build}/bin/ezno-adapter"]
 # The binary is static; the image only supplies a root file system.
 image       = "docker.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
 # The checker's own stated scope, shown on the site.
-scope       = "A type checker aimed at soundness that tracks more than TypeScript does. It does not aim for 1:1 parity with tsc, and does not yet support enough features to check existing projects."
+scope       = "Types aimed at soundness. Does not aim to be on parity with TSC or 1:1: it has some different behaviors but should work in existing projects using TSC. In active development, it does not currently support enough features to check existing projects."
 lib         = "own"
 maintainers = []

@@ -27,6 +27,9 @@ const Project = "https://github.com/ericsssan/ts-conformance"
 // states about the checker.
 type Checker struct {
 	Name, Repository, Version, Scope string
+	// Command is set for a baselines adapter: the run line of its
+	// adapter.toml, which holds the tool's own per-test limits.
+	Command string
 	// Reference marks a row that is not a checker (DESIGN.md 4.4).
 	Reference bool
 	// Sandbox is the container runtime of the run.
@@ -48,6 +51,8 @@ type Input struct {
 	TSCommit    string
 	TimeoutSecs int64
 	MemoryBytes int64
+	// ToolMinutes bounds a baselines tool's one run.
+	ToolMinutes int64
 	Checkers    []Checker
 }
 

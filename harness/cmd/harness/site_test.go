@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -88,5 +89,55 @@ func TestAdaptersStateScope(t *testing.T) {
 		if ad.Scope == "" || strings.Contains(ad.Scope, "\n") {
 			t.Errorf("%s: scope = %q", ad.Name, ad.Scope)
 		}
+	}
+}
+
+// The pages print commands that build what build.sh pins, so adapter.toml
+// states that version, and no other is accepted.
+func TestAdapterVersionsMatchBuild(t *testing.T) {
+	for _, name := range []string{"ez-checker", "tsrs"} {
+		b, err := os.ReadFile("../../../adapters/" + name + "/build.sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tag := regexp.MustCompile(`(?m)^tag=(\S+)$`).FindSubmatch(b)
+		commit := regexp.MustCompile(`(?m)^commit=([0-9a-f]{8})[0-9a-f]*$`).FindSubmatch(b)
+		if tag == nil || commit == nil {
+			t.Fatalf("%s: no tag or commit in build.sh", name)
+		}
+		ad, err := adapter.Load("../../../adapters", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := string(tag[1]) + " (" + string(commit[1]) + ")"; ad.Version != want {
+			t.Errorf("%s: version = %q, build.sh pins %q", name, ad.Version, want)
+		}
+		// tsrs releases are numbered after the TypeScript they follow.
+		if v := strings.Split(strings.TrimPrefix(string(tag[1]), "v"), "."); name == "tsrs" &&
+			!strings.Contains(ad.Scope, "TypeScript "+v[0]+"."+v[1]) {
+			t.Errorf("tsrs: scope does not name TypeScript %s.%s", v[0], v[1])
+		}
+	}
+}
+
+func TestEmptyDir(t *testing.T) {
+	dir := t.TempDir()
+	for _, ok := range []string{dir, filepath.Join(dir, "none")} {
+		if err := emptyDir(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	file := filepath.Join(dir, "file")
+	writeFile(t, file, "x")
+	if emptyDir(file) == nil {
+		t.Error("a file counts as an empty directory")
+	}
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	if os.Geteuid() != 0 && emptyDir(locked) == nil {
+		t.Error("an unreadable directory counts as empty")
 	}
 }

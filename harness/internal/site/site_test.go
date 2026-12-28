@@ -28,7 +28,7 @@ func madeUp(t *testing.T) *Input {
 	}
 	ref := row("tsgo")
 	ref.Reference = true
-	return &Input{Commit: commit, Readme: string(readme), Tag: "v7.0.2", TSCommit: commit, TimeoutSecs: 30, MemoryBytes: 1 << 32,
+	return &Input{Commit: commit, Readme: string(readme), Tag: "v7.0.2", TSCommit: commit, TimeoutSecs: 30, MemoryBytes: 1 << 32, ToolMinutes: 30,
 		Checkers: []Checker{row("zed"), ref, row("alpha")}}
 }
 
@@ -140,6 +140,22 @@ func TestRefused(t *testing.T) {
 		edit(in)
 		if _, err := Build(in); err == nil {
 			t.Errorf("%s: built", name)
+		}
+	}
+}
+
+// A baselines adapter is not run or limited as a protocol one is.
+func TestMethodologyBaselines(t *testing.T) {
+	in := madeUp(t)
+	const want = "zed has a baselines adapter and is run as <code>run --jobs 4</code>."
+	if p := build(t, in)["methodology.html"]; strings.Contains(p, "has a baselines adapter") {
+		t.Error("names a baselines adapter where there is none")
+	}
+	in.Checkers[0].Command = "run --jobs 4"
+	p := build(t, in)["methodology.html"]
+	for _, w := range []string{want, "stopped after 30 minutes", "no positions"} {
+		if !strings.Contains(p, w) {
+			t.Errorf("no %q", w)
 		}
 	}
 }

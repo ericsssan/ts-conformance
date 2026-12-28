@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
 	"github.com/ericsssan/ts-conformance/harness/internal/safetext"
@@ -39,7 +41,8 @@ func cmdSite(args []string) error {
 		return err
 	}
 	in := &site.Input{Commit: commit, Readme: string(md), Tag: repo.lock.Tag, TSCommit: repo.lock.Commit,
-		TimeoutSecs: repo.config.Limits.TimeoutSeconds, MemoryBytes: repo.config.Limits.MemoryBytes}
+		TimeoutSecs: repo.config.Limits.TimeoutSeconds, MemoryBytes: repo.config.Limits.MemoryBytes,
+		ToolMinutes: int64(toolTimeout / time.Minute)}
 	for _, p := range fs.Args() {
 		s, err := checkSummary(p, repo, adaptersDir)
 		if err != nil {
@@ -49,8 +52,12 @@ func cmdSite(args []string) error {
 		if err != nil {
 			return err
 		}
+		var command string
+		if ad.Kind == adapter.KindBaselines {
+			command = strings.Join(ad.Run, " ")
+		}
 		in.Checkers = append(in.Checkers, site.Checker{Name: s.Checker, Repository: s.Repository, Version: s.CheckerVersion,
-			Scope: ad.Scope, Reference: s.Checker == tsgoAdapter, Sandbox: s.Sandbox, Summary: s.Summary, Tests: s.Tests,
+			Scope: ad.Scope, Command: command, Reference: s.Checker == tsgoAdapter, Sandbox: s.Sandbox, Summary: s.Summary, Tests: s.Tests,
 			Placeholders: s.PlaceholderAnswer, Restarts: s.Restarts, Statuses: s.Statuses, Image: s.Image,
 			ParserVersion: s.ParserVersion})
 	}
