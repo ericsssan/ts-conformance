@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The tsrs run image is pinned to the multi-arch digest of `debian:bookworm-slim`; the old digest was the arm64 image, so the adapter did not run on x86_64 (#3).
 - Add the `weekly` workflow, generated from `adapters/` with one job per adapter: every Monday over the pinned corpus, and over a fixed sample on pull requests that touch the harness or an adapter. It publishes nothing. Each adapter has a `build.sh` that pins what it builds or downloads (ez-checker v0.2.0, tsrs v7.1.0). `harness run --sample N` sends and scores about one test in N (#3).
 - A span list line without an id, text or two valid spans is refused at startup. A `reference` or `selfcheck --out` run without `--filter` that fails removes `types/`, `tests/`, `queries/` and `counts.json` from the output directory, and the directory only if the run created it and it is empty; `--filter` runs keep their files. A second run on the same output directory is refused while one holds it (#36).
 - The pinned lib files are mounted read-only at `/pinned-lib` in the container sandbox; `fetch` now checks them out (#43).
