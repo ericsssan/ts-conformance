@@ -204,6 +204,7 @@ func checkSpanList(commit string, applied []string) error {
 
 // claimName marks an output directory as one run's while it writes there.
 const claimName = ".harness-claim"
+const claimCompanion = "._" + claimName
 
 // outputNames is everything reference and selfcheck write into --out.
 var outputNames = []string{"types", "tests", "queries", "counts.json"}
@@ -214,20 +215,26 @@ var outputNames = []string{"types", "tests", "queries", "counts.json"}
 // reference cannot be taken for good ones; a partial (--filter) run is for
 // debugging and keeps them.
 func writeOutput(dir string, partial bool, write func(dir string) error) (err error) {
-	dir, created, err := claimDir(dir)
+	claim, created, err := claimDir(dir)
 	if err != nil {
 		return err
 	}
+	dir = filepath.Dir(claim.Name())
 	defer func() {
 		failed := err != nil && !partial
 		if failed {
+			if ownErr := checkClaimOwnership(claim); ownErr != nil {
+				err = errors.Join(err, ownErr, claim.Close())
+				return
+			}
 			if rmErr := discard(dir); rmErr != nil {
 				err = errors.Join(err, fmt.Errorf("removing the output of the failed run: %w", rmErr))
 			}
 		}
 		// The claim goes last, so no other run starts during the removal.
-		if rmErr := os.Remove(filepath.Join(dir, claimName)); rmErr != nil {
+		if rmErr := releaseOutputClaim(claim); rmErr != nil {
 			err = errors.Join(err, rmErr)
+			return
 		}
 		if failed && created {
 			// Not empty means someone else put something there.
@@ -239,45 +246,110 @@ func writeOutput(dir string, partial bool, write func(dir string) error) (err er
 	return write(dir)
 }
 
-// claimDir creates dir if needed and claims it for this run. It returns the
-// directory to write, with symlinks resolved once, so that a link repointed
-// later redirects neither the writes nor the removal.
-func claimDir(dir string) (resolved string, created bool, err error) {
-	// The writers clean their paths, so what is checked must be clean too:
-	// "x/missing/.." cannot be listed, but writes to x.
+// claimableOutputDir validates the same cleaned path the writers will use,
+// without creating anything.
+func claimableOutputDir(dir string) (string, error) {
 	dir = filepath.Clean(dir)
+	if err := checkOutputEntries(dir, false); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// claimDir creates dir if needed and claims it for this run. The claim's
+// path uses the resolved directory for both writes and cleanup.
+func claimDir(dir string) (claim *os.File, created bool, err error) {
+	dir, err = claimableOutputDir(dir)
+	if err != nil {
+		return nil, false, err
+	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	switch err := os.Mkdir(dir, 0o755); {
 	case err == nil:
 		created = true
 	case !errors.Is(err, fs.ErrExist):
-		return "", false, err
+		return nil, false, err
 	}
-	if resolved, err = filepath.EvalSymlinks(dir); err != nil {
-		return "", false, err
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, false, err
 	}
-	if err := emptyDir(resolved); err != nil {
-		return "", false, err
+	claim, err = createOutputClaim(resolved)
+	if err != nil {
+		return nil, false, err
 	}
-	claim := filepath.Join(resolved, claimName)
-	f, err := os.OpenFile(claim, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	// Another run may have finished since the first listing.
+	if err := checkOutputEntries(resolved, true); err != nil {
+		return nil, false, errors.Join(err, releaseOutputClaim(claim))
+	}
+	return claim, created, nil
+}
+
+func createOutputClaim(dir string) (*os.File, error) {
+	path := filepath.Join(dir, claimName)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, fs.ErrExist) {
-		return "", false, fmt.Errorf("%s: another run is writing there; if none is, delete %s", dir, claim)
+		return nil, existingOutputClaim(path)
+	}
+	return f, err
+}
+
+func existingOutputClaim(path string) error {
+	return fmt.Errorf("output directory has a claim at %q; remove it only if no harness run is using the directory", path)
+}
+
+func checkOutputEntries(dir string, claimed bool) error {
+	ents, err := os.ReadDir(dir)
+	if !claimed && errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
 	if err != nil {
-		return "", false, err
+		return err
 	}
-	// List again: another run may have finished since the first look.
-	ents, err := os.ReadDir(resolved)
-	if err == nil && len(ents) > 1 {
-		err = fmt.Errorf("%s is not empty", dir)
+	nonempty := false
+	for _, ent := range ents {
+		switch ent.Name() {
+		case claimName:
+			if !claimed {
+				return existingOutputClaim(filepath.Join(dir, claimName))
+			}
+		case claimCompanion:
+			// macOS may leave this AppleDouble file after claim removal.
+			nonempty = nonempty || !ent.Type().IsRegular()
+		default:
+			nonempty = true
+		}
 	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return "", false, errors.Join(err, os.Remove(claim))
+	if nonempty {
+		return fmt.Errorf("%s is not empty", dir)
 	}
-	return resolved, created, nil
+	return nil
+}
+
+func checkClaimOwnership(claim *os.File) error {
+	owned, err := claim.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Lstat(claim.Name())
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(owned, current) {
+		return fmt.Errorf("output claim at %q changed during the run", claim.Name())
+	}
+	return nil
+}
+
+func releaseOutputClaim(claim *os.File) (err error) {
+	// Keep the original file open until removal so its identity stays valid.
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	if err := checkClaimOwnership(claim); err != nil {
+		return err
+	}
+	return os.Remove(claim.Name())
 }
 
 // discard removes what a run writes into dir, and nothing else.

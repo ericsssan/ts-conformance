@@ -355,7 +355,7 @@ func sandboxFor(mode, runtime, image string, unpinned bool, ad *adapter.Adapter,
 	return c, c.Check()
 }
 
-func cmdRun(args []string) error {
+func cmdRun(args []string) (runErr error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	var unpinned, noTestLog bool
 	var sample int
@@ -400,12 +400,12 @@ func cmdRun(args []string) error {
 	if version, err = checkerVersion(ad, l, version); err != nil {
 		return err
 	}
-	if err := emptyDir(out); err != nil {
+	claim, _, err := claimDir(out)
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(out, 0o755); err != nil {
-		return err
-	}
+	defer func() { runErr = errors.Join(runErr, releaseOutputClaim(claim)) }()
+	out = filepath.Dir(claim.Name())
 	c := &common{lock: l, config: cfg, filter: filter}
 	co, err := openCorpus(c)
 	if err != nil {
