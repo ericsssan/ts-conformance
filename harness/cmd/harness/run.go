@@ -527,6 +527,7 @@ func cmdRun(args []string) (runErr error) {
 	defer closeAnswerer()
 	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum, sample: sample, noTestLog: noTestLog,
 		sc: score.New(normalise.Normalise, normalise.Version)}
+	sink.sc.S.ByLanguage = &score.LanguageCounts{}
 	if sink.arch, err = newPinArchives(l, co, "", ""); err != nil {
 		return err
 	}

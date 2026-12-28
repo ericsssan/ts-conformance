@@ -172,6 +172,9 @@ func publishable(s *RunSummary, repo *repoFiles, adaptersDir string) error {
 	all := s.Summary.All
 	refuse(!possible(all) || !possibleSubset(s.Summary.Unambiguous, all) || !possibleSubset(s.Summary.NoErrorTests, all),
 		"impossible metrics")
+	if by := s.Summary.ByLanguage; by != nil {
+		refuse(!languagePartition(by, all), "by_language does not partition all")
+	}
 	// The self-check of a run fails without entries of both.
 	refuse(all.N <= 0 || s.Summary.Unambiguous.N <= 0, "no entries scored")
 	// A placeholder answer is scored as declined.
@@ -206,8 +209,24 @@ func possible(c score.Counts) bool {
 // possibleSubset reports whether c can count some of the entries all counts:
 // both c and the rest must be possible.
 func possibleSubset(c, all score.Counts) bool {
-	return possible(c) && possible(score.Counts{N: all.N - c.N, Covered: all.Covered - c.Covered, Exact: all.Exact - c.Exact,
-		Normalised: all.Normalised - c.Normalised, TrivialMatches: all.TrivialMatches - c.TrivialMatches})
+	return possible(c) && possible(countsDifference(all, c))
+}
+
+func countsDifference(all, c score.Counts) score.Counts {
+	return score.Counts{N: all.N - c.N, Covered: all.Covered - c.Covered, Exact: all.Exact - c.Exact,
+		Normalised: all.Normalised - c.Normalised, TrivialMatches: all.TrivialMatches - c.TrivialMatches}
+}
+
+func languagePartition(by *score.LanguageCounts, all score.Counts) bool {
+	left := all
+	for _, c := range []score.Counts{by.TS, by.TSX, by.DTS, by.JS, by.JSX, by.MTS, by.CTS, by.Other} {
+		// Subtract only possible counts so no intermediate difference can overflow.
+		if !possible(left) || !possible(c) {
+			return false
+		}
+		left = countsDifference(left, c)
+	}
+	return left == (score.Counts{})
 }
 
 // cmdPublishCheck fails unless every summary.json given may be published
@@ -251,7 +270,8 @@ func checkSummary(path string, repo *repoFiles, adaptersDir string) (*RunSummary
 // checkSummaryBytes decodes one summary.json strictly: it must hold exactly what
 // the harness would write for the values read from it, so that no field or
 // metric is missing, null, unknown, in another letter case or inconsistent
-// with another. Errors from reading and decoding can repeat the file's
+// with another. The optional by_language breakdown may be absent in older
+// summaries. Errors from reading and decoding can repeat the file's
 // bytes, so they are quoted. It returns the summary only if it may be
 // published.
 func checkSummaryBytes(b []byte, repo *repoFiles, adaptersDir string) (*RunSummary, error) {

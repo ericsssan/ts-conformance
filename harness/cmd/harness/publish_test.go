@@ -94,6 +94,7 @@ func marshal(t *testing.T, v any) string {
 func TestPublishCheckSelfCheck(t *testing.T) {
 	for _, fails := range [][]string{nil, {"x"}} {
 		_, flags, sum := publishRepo(t)
+		sum.Summary.ByLanguage = &score.LanguageCounts{TS: sum.Summary.All}
 		out := t.TempDir()
 		err := writeRun(out, sum, newSelfScorer(nil).result(), &Counts{}, fails)
 		if (err == nil) != (fails == nil) {
@@ -283,6 +284,75 @@ func TestPublishCheckSummary(t *testing.T) {
 		if publishCheck(t, flags, marshal(t, &bad)) == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestPublishCheckLanguageBreakdown(t *testing.T) {
+	_, flags, good := publishRepo(t)
+	right, wrong := "string", "number"
+	good.Summary = scored(&right, &wrong, nil)
+	good.Summary.ByLanguage = &score.LanguageCounts{
+		TS: score.Counts{N: 2, Covered: 1, Exact: 1, Normalised: 1},
+		JS: score.Counts{N: 1, Covered: 1},
+	}
+	js := marshal(t, good)
+	if err := publishCheck(t, flags, js); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*score.LanguageCounts){
+		"too few entries":  func(b *score.LanguageCounts) { b.TS.N-- },
+		"too many entries": func(b *score.LanguageCounts) { b.Other.N++ },
+		"coverage":         func(b *score.LanguageCounts) { b.JS.Covered-- },
+		"exact":            func(b *score.LanguageCounts) { b.TS.Exact-- },
+		"normalised":       func(b *score.LanguageCounts) { b.JS.Normalised++ },
+		"trivial":          func(b *score.LanguageCounts) { b.TS.TrivialMatches++ },
+		"wrapping entries": func(b *score.LanguageCounts) { b.TS.N = math.MaxInt; b.TSX.N = math.MaxInt },
+		"negative bucket":  func(b *score.LanguageCounts) { b.TS.N++; b.Other.N-- },
+	} {
+		bad := *good
+		by := *good.Summary.ByLanguage
+		change(&by)
+		bad.Summary.ByLanguage = &by
+		err := publishCheck(t, flags, marshal(t, &bad))
+		if err == nil || !strings.Contains(err.Error(), "by_language does not partition all") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, broken := range map[string]string{
+		"caps bucket":    strings.Replace(js, `"tsx":`, `"TSX":`, 1),
+		"duplicate":      strings.Replace(js, `"tsx":`, `"tsx":{},"tsx":`, 1),
+		"unknown bucket": strings.Replace(js, `"tsx":`, `"coffee":`, 1),
+		"derived metric": strings.Replace(js, `"ts":{"n":2,"covered":1,"exact":1,"normalised":1,"trivial_matches":0,"declined":1`,
+			`"ts":{"n":2,"covered":1,"exact":1,"normalised":1,"trivial_matches":0,"declined":0`, 1),
+	} {
+		if broken == js || publishCheck(t, flags, broken) == nil {
+			t.Errorf("%s: accepted or did not modify fixture", name)
+		}
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(js), &fields); err != nil {
+		t.Fatal(err)
+	}
+	summary := fields["summary"].(map[string]any)
+	missing := summary["by_language"].(map[string]any)
+	delete(missing, "tsx")
+	for name, breakdown := range map[string]any{"null": nil, "empty": map[string]any{}, "missing tsx": missing} {
+		summary["by_language"] = breakdown
+		if publishCheck(t, flags, marshal(t, fields)) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+
+	// The current format still fits the existing cap, which the reader enforces.
+	if len(js) >= maxSummaryBytes {
+		t.Fatalf("summary length %d exceeds available space", len(js))
+	}
+	atCap := js + strings.Repeat(" ", maxSummaryBytes-len(js))
+	if err := publishCheck(t, flags, atCap); err != nil {
+		t.Fatalf("at size cap: %v", err)
+	}
+	if err := publishCheck(t, flags, atCap+" "); err == nil || !strings.Contains(err.Error(), "bytes") {
+		t.Errorf("over size cap: %v", err)
 	}
 }
 

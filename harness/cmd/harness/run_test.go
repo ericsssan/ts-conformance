@@ -104,6 +104,71 @@ func TestBaselinesAdapter(t *testing.T) {
 	}
 }
 
+func TestRunLanguageBreakdown(t *testing.T) {
+	root := t.TempDir()
+	baselines := filepath.Join(root, "baselines")
+	var source, baseline, answered strings.Builder
+	const header = "//// [tests/cases/compiler/mixed.ts] ////\n"
+	baseline.WriteString(header)
+	answered.WriteString(header)
+	files := []struct{ name, typ, answer string }{
+		{"a.ts", "string", "string"},
+		{"b.tsx", "number | string", "string | number"},
+		{"c.d.ts", "any", "any"},
+		{"d.js", "number", "?"},
+		{"e.JSX", "string", "number"},
+		{"f.d.mts", "string", "string"},
+		{"g.d.cts", "string", "string"},
+		{"h.mjs", "string", "string"},
+	}
+	for _, f := range files {
+		fmt.Fprintf(&source, "// @filename: %s\nx;\n", f.name)
+		fmt.Fprintf(&baseline, "\n=== %s ===\nx;\n>x : %s\n", f.name, f.typ)
+		fmt.Fprintf(&answered, "\n=== %s ===\nx;\n>x : %s\n", f.name, f.answer)
+	}
+	writeFile(t, filepath.Join(root, "tests/cases/compiler/mixed.ts"), source.String())
+	writeFile(t, filepath.Join(baselines, "mixed.types"), baseline.String())
+	writeFile(t, filepath.Join(baselines, "mixed.errors.txt"), "")
+	writeFile(t, filepath.Join(baselines, "orphan.types"),
+		"//// [tests/cases/compiler/missing.ts] ////\n\n=== orphan.jsx ===\nx;\n>x : string\n")
+
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "compiler/mixed.types"), answered.String())
+	for _, filter := range []string{"", "mixed*"} {
+		sc := score.New(normalise.Normalise, normalise.Version)
+		sc.S.ByLanguage = &score.LanguageCounts{}
+		sum := &RunSummary{Statuses: map[string]int{}}
+		sink := &runSink{sc: sc, sum: sum, self: newSelfScorer(nil), noTestLog: true,
+			ans: &baselinesAnswerer{dir: dir, roots: map[string]string{"compiler": root}},
+			ad:  &adapter.Adapter{Placeholders: []string{"?"}}}
+		if _, err := reference.BuildSuite("compiler", baselines, root, &reference.Outputs{Answers: sink, Inputs: sink}, filter); err != nil {
+			t.Fatal(err)
+		}
+		sink.flush(score.StatusCrash, "")
+		exact := score.Counts{N: 1, Covered: 1, Exact: 1, Normalised: 1}
+		want := score.LanguageCounts{
+			TS: exact, TSX: score.Counts{N: 1, Covered: 1, Normalised: 1},
+			DTS: score.Counts{N: 1, Covered: 1, Exact: 1, Normalised: 1, TrivialMatches: 1},
+			JS:  score.Counts{N: 1}, JSX: score.Counts{N: 1, Covered: 1},
+			MTS: exact, CTS: exact, Other: exact,
+		}
+		all := score.Counts{N: 8, Covered: 7, Exact: 5, Normalised: 6, TrivialMatches: 1}
+		unambiguous := all
+		var noErrors score.Counts
+		if filter == "" {
+			want.JSX.N++
+			all.N++
+			noErrors.N++
+		}
+		if got := *sc.S.ByLanguage; got != want {
+			t.Errorf("filter %q: by_language = %+v, want %+v", filter, got, want)
+		}
+		if sc.S.All != all || sc.S.Unambiguous != unambiguous || sc.S.NoErrorTests != noErrors || sum.PlaceholderAnswer != 1 {
+			t.Errorf("filter %q: summary = %+v, placeholders = %d", filter, sc.S, sum.PlaceholderAnswer)
+		}
+	}
+}
+
 func TestCheckTree(t *testing.T) {
 	d := t.TempDir()
 	os.WriteFile(filepath.Join(d, "a"), []byte("x"), 0o644)
@@ -357,6 +422,7 @@ func TestSample(t *testing.T) {
 		sum := &RunSummary{Statuses: map[string]int{}}
 		sink := &runSink{self: newSelfScorer(nil), ans: &baselinesAnswerer{dir: t.TempDir()}, ad: &adapter.Adapter{},
 			sum: sum, sample: sample, sc: score.New(normalise.Normalise, normalise.Version)}
+		sink.sc.S.ByLanguage = &score.LanguageCounts{}
 		if _, err := reference.BuildSuite("compiler", "testdata/fixture/baselines", "testdata/fixture", &reference.Outputs{Answers: sink, Inputs: sink}, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -376,6 +442,9 @@ func TestSample(t *testing.T) {
 	}
 	if part.Tests != want || partScore.All.N >= wholeScore.All.N {
 		t.Errorf("sampled %d tests (want %d), N %d of %d", part.Tests, want, partScore.All.N, wholeScore.All.N)
+	}
+	if partScore.ByLanguage.TS != partScore.All || wholeScore.ByLanguage.TS != wholeScore.All {
+		t.Errorf("language totals differ from overall totals for TS-only sample or full run")
 	}
 	if partSelf.Summary.All.N != wholeSelf.Summary.All.N {
 		t.Errorf("self-check N %d, whole %d", partSelf.Summary.All.N, wholeSelf.Summary.All.N)
