@@ -51,7 +51,9 @@ jobs:
 `
 
 // job is one adapter's job; NAME is the adapter and SAMPLE the pull request
-// sample. Figures go to the run's artifact, not to the log.
+// sample. Figures go to the run's artifact: the log of a successful run has
+// none, and no test name or checker output. The build runs third-party code,
+// so workflow commands are off while it prints.
 const job = `  NAME:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -66,7 +68,11 @@ const job = `  NAME:
           go-version-file: go.mod
           cache: false
       - name: build the adapter
-        run: sh adapters/NAME/build.sh docker "$RUNNER_TEMP/build"
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          trap 'echo "::$token::"' EXIT
+          sh adapters/NAME/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
       - name: fetch the pin
@@ -81,7 +87,8 @@ const job = `  NAME:
           SAMPLE: ${{ github.event_name == 'pull_request' && 'SAMPLE' || '1' }}
         run: |
           set -- --adapter NAME --build "$RUNNER_TEMP/build/adapter" \
-            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out"
+            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
+            --no-test-log
           # Written by build.sh where adapter.toml does not pin the checker.
           if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"

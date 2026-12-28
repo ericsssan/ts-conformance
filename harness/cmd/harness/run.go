@@ -16,7 +16,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -175,6 +174,8 @@ type runSink struct {
 	input   *reference.TestInput
 	logged  int
 	abort   error
+	// noTestLog logs no test name and no checker stderr.
+	noTestLog bool
 	// sample, when over 1, sends and scores only the tests sampled picks.
 	sample int
 	// arch, when set, hashes the reference stream as `harness archive` does.
@@ -277,7 +278,7 @@ func (s *runSink) run(qs []reference.Query) error {
 	}
 	s.sum.Tests++
 	s.sum.Statuses[o.Status]++
-	if (o.Status != score.StatusOK || len(o.Stderr) > 0) && s.logged < maxLoggedTests && o.Status != score.StatusInvalidPath && s.abort == nil {
+	if !s.noTestLog && (o.Status != score.StatusOK || len(o.Stderr) > 0) && s.logged < maxLoggedTests && o.Status != score.StatusInvalidPath && s.abort == nil {
 		// Adapter output is untrusted: every line is quoted, so escapes
 		// and `::` workflow commands never reach a terminal or CI log.
 		s.logged++
@@ -349,7 +350,7 @@ func sandboxFor(mode, runtime, image string, unpinned bool, ad *adapter.Adapter,
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	var unpinned bool
+	var unpinned, noTestLog bool
 	var sample int
 	var lockPath, configPath, out, filter, name, adaptersDir, buildDir, sandbox, runtime, image, baselines, version string
 	fs.StringVar(&lockPath, "lock", "corpus.lock", "path to corpus.lock")
@@ -364,6 +365,7 @@ func cmdRun(args []string) error {
 	fs.StringVar(&runtime, "runtime", "", "docker or podman (default: the first that answers)")
 	fs.StringVar(&image, "image", "", "container image (default: adapter.toml image)")
 	fs.StringVar(&version, "checker-version", "", "release tag or commit of the checker in --build or --baselines, when adapter.toml does not pin it; a result without one is not publishable")
+	fs.BoolVar(&noTestLog, "no-test-log", false, "log no test name and no checker stderr; a failed run logs how many tests ended with each status")
 	fs.BoolVar(&unpinned, "unpinned-image", false, "accept an --image not pinned by digest (debugging only; recorded as unpinned)")
 	fs.StringVar(&baselines, "baselines", "", "baselines adapters: a directory the checker already wrote <suite>/<variant>.types into; without it the harness runs the checker UNSANDBOXED on the host, debugging only, and only with an explicit --sandbox local")
 	if err := fs.Parse(args); err != nil {
@@ -410,6 +412,8 @@ func cmdRun(args []string) error {
 		sum.Sample = sample
 	}
 	var ans answerer
+	// toolOutput is what a baselines tool printed.
+	var toolOutput []byte
 	// libTmp holds the lib files mounted into a protocol adapter's
 	// container.
 	var libTmp string
@@ -506,7 +510,7 @@ func cmdRun(args []string) error {
 			}
 			sum.Sandbox, sum.DebugOnly = ba.sandbox, true
 		}
-		ans = ba
+		ans, toolOutput = ba, ba.output
 		if ba.stop != nil {
 			stop = ba.stop
 			defer stop()
@@ -514,7 +518,7 @@ func cmdRun(args []string) error {
 	}
 	closeAnswerer := sync.OnceFunc(func() { ans.close(); removeLibs() })
 	defer closeAnswerer()
-	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum, sample: sample,
+	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum, sample: sample, noTestLog: noTestLog,
 		sc: score.New(normalise.Normalise, normalise.Version)}
 	if sink.arch, err = newPinArchives(l, co, "", ""); err != nil {
 		return err
@@ -538,7 +542,30 @@ func cmdRun(args []string) error {
 	if ad.Name == tsgoAdapter {
 		fails = append(fails, protocolSelfCheckFailures(sum.Summary, counts.Total.Unanchored, l.SelfCheck, sum.Partial)...)
 	}
-	return finishRun(closeAnswerer, stop, out, sum, res, counts, fails)
+	err = finishRun(closeAnswerer, stop, out, sum, res, counts, fails)
+	if err != nil {
+		logFailure(ad.Name, toolOutput, sum, noTestLog)
+	}
+	return err
+}
+
+// logFailure logs what helps to diagnose a failed run and is left out of the
+// log of a successful one: a baselines tool's output, which can hold its own
+// tables, and with noTestLog how many tests ended with each status.
+func logFailure(name string, toolOutput []byte, sum *RunSummary, noTestLog bool) {
+	logTool(name, toolOutput)
+	if noTestLog {
+		logf(fmt.Sprintf("harness run: tests %d: %s", sum.Tests, statusCounts(sum.Statuses)))
+	}
+}
+
+// statusCounts lists the statuses by name, each with its number of tests.
+func statusCounts(statuses map[string]int) string {
+	var st []string
+	for _, k := range slices.Sorted(maps.Keys(statuses)) {
+		st = append(st, fmt.Sprintf("%s %d", k, statuses[k]))
+	}
+	return strings.Join(st, ", ")
 }
 
 // finishRun cleans up while signals are still watched, then stops watching,
@@ -666,16 +693,7 @@ func formatRun(s *RunSummary, self *SelfCheck) string {
 		score.Pct(a.Normalised, a.Covered), score.Pct(u.Normalised, u.Covered), a.Declined(), u.Declined(), a.Wrong(), a.TrivialMatches)
 	fmt.Fprintf(&b, "  without error tests: coverage %s, exact %s, normalised %s\n",
 		score.Pct(ne.Covered, ne.N), score.Pct(ne.Exact, ne.N), score.Pct(ne.Normalised, ne.N))
-	keys := make([]string, 0, len(s.Statuses))
-	for k := range s.Statuses {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var st []string
-	for _, k := range keys {
-		st = append(st, fmt.Sprintf("%s %d", k, s.Statuses[k]))
-	}
-	fmt.Fprintf(&b, "  tests       %d: %s; restarts %d; %ds\n", s.Tests, strings.Join(st, ", "), s.Restarts, s.Seconds)
+	fmt.Fprintf(&b, "  tests       %d: %s; restarts %d; %ds\n", s.Tests, statusCounts(s.Statuses), s.Restarts, s.Seconds)
 	sa, su := self.Summary.All, self.Summary.Unambiguous
 	fmt.Fprintf(&b, "self-check: N=%d covered=%s exact=%s normalised=%s (unambiguous exact %s); pass=%v\n",
 		sa.N, score.Pct(sa.Covered, sa.N), score.Pct(sa.Exact, sa.N), score.Pct(sa.Normalised, sa.N), score.Pct(su.Exact, su.N), self.Pass)
@@ -692,6 +710,8 @@ type baselinesAnswerer struct {
 	roots   map[string]string
 	sandbox string
 	tmp     string
+	// output is what the tool printed, for the log of a run that fails.
+	output []byte
 	// stop ends the signal watch that removes tmp and the tool's container;
 	// it is nil when there is nothing to remove.
 	stop func()
@@ -770,8 +790,9 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 		cmd.Stdout, cmd.Stderr = outBuf, outBuf
 		logf("harness run: " + safetext.Quote(strings.Join(argv, " ")))
 		err = cmd.Run()
-		logTool(ad.Name, outBuf.b)
+		b.output = outBuf.b
 		if err := b.accept(ad, err); err != nil {
+			logTool(ad.Name, b.output)
 			return fail(err)
 		}
 		return b, nil
@@ -908,7 +929,7 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 			}
 		}
 	}
-	logTool(ad.Name, outBuf.b)
+	b.output = outBuf.b
 	if oom {
 		logf("harness run: " + ad.Name + " had a process killed for memory")
 	}
@@ -918,6 +939,7 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	restoreModes(b.dir, roots)
 	removeAsContainer(c, roots)
 	if err := b.accept(ad, err); err != nil {
+		logTool(ad.Name, b.output)
 		return fail(err)
 	}
 	return b, nil

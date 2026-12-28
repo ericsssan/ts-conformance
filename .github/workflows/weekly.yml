@@ -45,7 +45,11 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: build the adapter
-        run: sh adapters/ez-checker/build.sh docker "$RUNNER_TEMP/build"
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          trap 'echo "::$token::"' EXIT
+          sh adapters/ez-checker/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
       - name: fetch the pin
@@ -60,7 +64,8 @@ jobs:
           SAMPLE: ${{ github.event_name == 'pull_request' && '20' || '1' }}
         run: |
           set -- --adapter ez-checker --build "$RUNNER_TEMP/build/adapter" \
-            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out"
+            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
+            --no-test-log
           # Written by build.sh where adapter.toml does not pin the checker.
           if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
@@ -101,7 +106,11 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: build the adapter
-        run: sh adapters/ezno/build.sh docker "$RUNNER_TEMP/build"
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          trap 'echo "::$token::"' EXIT
+          sh adapters/ezno/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
       - name: fetch the pin
@@ -116,7 +125,8 @@ jobs:
           SAMPLE: ${{ github.event_name == 'pull_request' && '20' || '1' }}
         run: |
           set -- --adapter ezno --build "$RUNNER_TEMP/build/adapter" \
-            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out"
+            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
+            --no-test-log
           # Written by build.sh where adapter.toml does not pin the checker.
           if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
@@ -157,7 +167,11 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: build the adapter
-        run: sh adapters/tsgo/build.sh docker "$RUNNER_TEMP/build"
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          trap 'echo "::$token::"' EXIT
+          sh adapters/tsgo/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
       - name: fetch the pin
@@ -172,7 +186,8 @@ jobs:
           SAMPLE: ${{ github.event_name == 'pull_request' && '20' || '1' }}
         run: |
           set -- --adapter tsgo --build "$RUNNER_TEMP/build/adapter" \
-            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out"
+            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
+            --no-test-log
           # Written by build.sh where adapter.toml does not pin the checker.
           if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
@@ -213,7 +228,11 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: build the adapter
-        run: sh adapters/tsrs/build.sh docker "$RUNNER_TEMP/build"
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          trap 'echo "::$token::"' EXIT
+          sh adapters/tsrs/build.sh docker "$RUNNER_TEMP/build" 2>&1
       - name: build the harness
         run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
       - name: fetch the pin
@@ -228,7 +247,8 @@ jobs:
           SAMPLE: ${{ github.event_name == 'pull_request' && '20' || '1' }}
         run: |
           set -- --adapter tsrs --build "$RUNNER_TEMP/build/adapter" \
-            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out"
+            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
+            --no-test-log
           # Written by build.sh where adapter.toml does not pin the checker.
           if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
