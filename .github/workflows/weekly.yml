@@ -3,7 +3,8 @@
 #
 # Weekly, every adapter is run over the pinned corpus. A pull request that
 # touches the harness or an adapter runs a fixed sample instead. No results
-# are kept or published before the launch rule is met (DESIGN.md 5.2, 9).
+# are kept or published before the launch rule is met (DESIGN.md 5.2, 9):
+# nothing is uploaded unless the repository variable PUBLISH_SITE is "true".
 name: weekly
 
 on:
@@ -36,6 +37,8 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      summary_sha256: ${{ steps.summary.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,12 +79,27 @@ jobs:
       - name: publish-check
         if: github.event_name != 'pull_request'
         run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
+      - name: hash the summary
+        id: summary
+        if: github.event_name != 'pull_request' && vars.PUBLISH_SITE == 'true'
+        run: echo "sha256=$(sha256sum < "$RUNNER_TEMP/out/summary.json" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: upload the summary
+        if: github.event_name != 'pull_request' && vars.PUBLISH_SITE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: summary-ez-checker
+          path: ${{ runner.temp }}/out/summary.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   ezno:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      summary_sha256: ${{ steps.summary.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,12 +140,27 @@ jobs:
       - name: publish-check
         if: github.event_name != 'pull_request'
         run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
+      - name: hash the summary
+        id: summary
+        if: github.event_name != 'pull_request' && vars.PUBLISH_SITE == 'true'
+        run: echo "sha256=$(sha256sum < "$RUNNER_TEMP/out/summary.json" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: upload the summary
+        if: github.event_name != 'pull_request' && vars.PUBLISH_SITE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: summary-ezno
+          path: ${{ runner.temp }}/out/summary.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   tsgo:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      summary_sha256: ${{ steps.summary.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,12 +201,27 @@ jobs:
       - name: publish-check
         if: github.event_name != 'pull_request'
         run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
+      - name: hash the summary
+        id: summary
+        if: github.event_name != 'pull_request' && vars.PUBLISH_SITE == 'true'
+        run: echo "sha256=$(sha256sum < "$RUNNER_TEMP/out/summary.json" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: upload the summary
+        if: github.event_name != 'pull_request' && vars.PUBLISH_SITE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: summary-tsgo
+          path: ${{ runner.temp }}/out/summary.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   tsrs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      summary_sha256: ${{ steps.summary.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -214,3 +262,81 @@ jobs:
       - name: publish-check
         if: github.event_name != 'pull_request'
         run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
+      - name: hash the summary
+        id: summary
+        if: github.event_name != 'pull_request' && vars.PUBLISH_SITE == 'true'
+        run: echo "sha256=$(sha256sum < "$RUNNER_TEMP/out/summary.json" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: upload the summary
+        if: github.event_name != 'pull_request' && vars.PUBLISH_SITE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: summary-tsrs
+          path: ${{ runner.temp }}/out/summary.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  site:
+    needs: [ez-checker, ezno, tsgo, tsrs]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && vars.PUBLISH_SITE == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build the harness
+        run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
+      - name: download the summary of ez-checker
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: summary-ez-checker
+          path: ${{ runner.temp }}/results/ez-checker
+      - name: download the summary of ezno
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: summary-ezno
+          path: ${{ runner.temp }}/results/ezno
+      - name: download the summary of tsgo
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: summary-tsgo
+          path: ${{ runner.temp }}/results/tsgo
+      - name: download the summary of tsrs
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: summary-tsrs
+          path: ${{ runner.temp }}/results/tsrs
+      # publish-check is part of this: it refuses what may not be published.
+      - name: build the site
+        env:
+          SHA256_EZ_CHECKER: ${{ needs.ez-checker.outputs.summary_sha256 }}
+          SHA256_EZNO: ${{ needs.ezno.outputs.summary_sha256 }}
+          SHA256_TSGO: ${{ needs.tsgo.outputs.summary_sha256 }}
+          SHA256_TSRS: ${{ needs.tsrs.outputs.summary_sha256 }}
+        run: |
+          "$RUNNER_TEMP/harness" site --commit "$GITHUB_SHA" --results "$RUNNER_TEMP/results" \
+            --sha256 "ez-checker=$SHA256_EZ_CHECKER" \
+            --sha256 "ezno=$SHA256_EZNO" \
+            --sha256 "tsgo=$SHA256_TSGO" \
+            --sha256 "tsrs=$SHA256_TSRS" \
+            --out "$RUNNER_TEMP/site"
+      # Also when a row has no result, which fails the step above.
+      - name: upload the site
+        if: ${{ !cancelled() && vars.PUBLISH_SITE == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: ${{ runner.temp }}/site
+          if-no-files-found: error
+          overwrite: true

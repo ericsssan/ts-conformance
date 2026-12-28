@@ -28,7 +28,7 @@
 <p>From a checkout of <a href="{{.Project}}">ts-conformance</a> at <code>{{.Commit}}</code>:</p>
 <pre><code>{{range .References}}{{.Reproduce}}
 
-{{end}}{{range .Rows}}{{.Reproduce}}
+{{end}}{{range .Rows}}{{if not .NoResult}}{{.Reproduce}}
 
-{{end}}</code></pre>
+{{end}}{{end}}</code></pre>
 {{template "foot" .}}{{end}}

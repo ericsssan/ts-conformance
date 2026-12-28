@@ -239,17 +239,22 @@ func cmdPublishCheck(args []string) error {
 // maxSummaryBytes is far above what a run writes.
 const maxSummaryBytes = 1 << 20
 
-// checkSummary decodes one summary.json strictly: it must hold exactly what
-// the harness would write for the values read from it, so that no field or
-// metric is missing, null, unknown, in another letter case or inconsistent
-// with another. Errors from reading and decoding can repeat the file's
-// bytes, so they are quoted. It returns the summary only if it may be
-// published.
+// checkSummary is checkSummaryBytes of the file at path.
 func checkSummary(path string, repo *repoFiles, adaptersDir string) (*RunSummary, error) {
 	b, err := readCapped(path, maxSummaryBytes)
 	if err != nil {
 		return nil, errors.New(safetext.Quote(err.Error()))
 	}
+	return checkSummaryBytes(b, repo, adaptersDir)
+}
+
+// checkSummaryBytes decodes one summary.json strictly: it must hold exactly what
+// the harness would write for the values read from it, so that no field or
+// metric is missing, null, unknown, in another letter case or inconsistent
+// with another. Errors from reading and decoding can repeat the file's
+// bytes, so they are quoted. It returns the summary only if it may be
+// published.
+func checkSummaryBytes(b []byte, repo *repoFiles, adaptersDir string) (*RunSummary, error) {
 	bad := func(err error) error { return fmt.Errorf("not publishable: %w", err) }
 	badDecode := func(err error) error { return bad(errors.New(safetext.Quote(err.Error()))) }
 	if err := checkKeys(b); err != nil {

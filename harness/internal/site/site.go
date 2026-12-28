@@ -32,6 +32,9 @@ type Checker struct {
 	Command string
 	// Reference marks a row that is not a checker (DESIGN.md 4.4).
 	Reference bool
+	// NoResult marks a checker that has no run to show. Only Name and Scope
+	// are set, and it has a row but no page.
+	NoResult bool
 	// Sandbox is the container runtime of the run.
 	Sandbox              string
 	Summary              score.Summary
@@ -133,6 +136,10 @@ harness/harness run --adapter %s --build "$work/adapter" \
 		Project, commit, c.Name, c.Sandbox, c.Sandbox, shellQuote(c.Image), c.Name, c.Sandbox, shellQuote(c.Version))
 }
 
+func readmeURL(commit, name string) string {
+	return Project + "/blob/" + commit + "/adapters/" + name + "/README.md"
+}
+
 // scope is one set of metrics of a row.
 type scope struct {
 	Label  string
@@ -179,6 +186,9 @@ func Build(in *Input) (map[string][]byte, error) {
 			return nil, fmt.Errorf("site: bad checker name %q", c.Name)
 		case i > 0 && c.Name == checkers[i-1].Name:
 			return nil, fmt.Errorf("site: two summaries of %s", c.Name)
+		case c.NoResult:
+			base.Rows = append(base.Rows, row{Checker: c, ReadmeURL: readmeURL(in.Commit, c.Name)})
+			continue
 		case c.Version == "":
 			return nil, fmt.Errorf("site: %s has no checker version", c.Name)
 		case strings.TrimSpace(c.Scope) == "":
@@ -187,7 +197,7 @@ func Build(in *Input) (map[string][]byte, error) {
 			return nil, fmt.Errorf("site: %s was not run in a container", c.Name)
 		}
 		r := row{Checker: c, RepositoryURL: httpsURL(c.Repository),
-			ReadmeURL: Project + "/blob/" + in.Commit + "/adapters/" + c.Name + "/README.md",
+			ReadmeURL: readmeURL(in.Commit, c.Name),
 			Reproduce: reproduce(in.Commit, c),
 			Scopes: []scope{{"All entries", c.Summary.All}, {"Unambiguous entries", c.Summary.Unambiguous},
 				{"Without error tests", c.Summary.NoErrorTests}}}

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,6 +74,130 @@ func TestSiteRefusesUnpublishable(t *testing.T) {
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Errorf("out was written: %v", err)
 	}
+}
+
+// With --results every adapter has a row, and only the summary its job
+// reported, of that adapter, is used.
+func TestSiteResults(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// x is what the file of adapter x holds and sum the sha256 given for
+		// it, both made from the good summary.
+		x, sum func(good string) string
+		why    string
+	}{
+		"good":          {},
+		"no job output": {sum: func(string) string { return "" }, why: "reported no summary"},
+		"no file":       {x: func(string) string { return "" }, why: "no readable"},
+		"another file":  {sum: func(g string) string { return sha256Hex([]byte(g + " ")) }, why: "not the one"},
+		"refused":       {x: func(g string) string { return strings.Replace(g, `"partial":false`, `"partial":true`, 1) }, why: "refused"},
+		"too large":     {x: func(g string) string { return strings.Repeat(" ", maxSummaryBytes) + g }, why: "no readable"},
+		"other checker": {why: "of another checker"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, out, args, good := siteRepo(t)
+			// Adapter "pinned" has a scope and a result throughout.
+			toml := filepath.Join(dir, "adapters", "pinned", "adapter.toml")
+			b, err := os.ReadFile(toml)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, toml, string(b)+"scope = \"pinned scope\"\n")
+			other := *good
+			other.Checker, other.CheckerVersion = "pinned", "1.0"
+			if other.AdapterSHA256, err = dirSHA256(filepath.Dir(toml)); err != nil {
+				t.Fatal(err)
+			}
+			results := filepath.Join(dir, "results")
+			op := marshal(t, &other)
+			writeFile(t, filepath.Join(results, "pinned", "summary.json"), op)
+
+			text := marshal(t, good)
+			if tc.x != nil {
+				text = tc.x(text)
+			}
+			if name == "other checker" {
+				// A publishable summary, in the wrong checker's place.
+				text = op
+			}
+			if text != "" {
+				writeFile(t, filepath.Join(results, "x", "summary.json"), text)
+			}
+			sum := sha256Hex([]byte(text))
+			if tc.sum != nil {
+				sum = tc.sum(text)
+			}
+			why := tc.why
+			got, missing, err := readResults(results, map[string]string{"x": sum, "pinned": sha256Hex([]byte(op))},
+				mustRepo(t, dir), filepath.Join(dir, "adapters"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, w := readResult(filepath.Join(results, "x", "summary.json"), "x", sum, mustRepo(t, dir), filepath.Join(dir, "adapters")); why == "" != (w == "") || !strings.Contains(w, why) {
+				t.Errorf("why = %q, want %q", w, why)
+			}
+			if want := 2 - min(len(why), 1); len(got) != want || len(missing) != 2-want {
+				t.Errorf("%d used, missing %v", len(got), missing)
+			}
+
+			err = cmdSite(append(args, "--results", results, "--sha256", "x="+sum, "--sha256", "pinned="+sha256Hex([]byte(op))))
+			if why == "" && err != nil || why != "" && (err == nil || !strings.Contains(err.Error(), "no result for x")) {
+				t.Errorf("err = %v", err)
+			}
+			index, err := os.ReadFile(filepath.Join(out, "index.html"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(index), "No result in this run."); got != (why != "") {
+				t.Errorf("a row without result: %v", got)
+			}
+			if _, err := os.Stat(filepath.Join(out, "checkers", "x.html")); (err == nil) != (why == "") {
+				t.Errorf("page of x: %v", err)
+			}
+		})
+	}
+}
+
+// Without the tsgo reference row nothing is written (DESIGN.md 4.4).
+func TestSiteResultsNeedReference(t *testing.T) {
+	dir, out, args, good := siteRepo(t)
+	writeFile(t, filepath.Join(dir, "adapters", tsgoAdapter, "adapter.toml"), "")
+	results := filepath.Join(dir, "results")
+	text := marshal(t, good)
+	writeFile(t, filepath.Join(results, "x", "summary.json"), text)
+	err := cmdSite(append(args, "--results", results, "--sha256", "x="+sha256Hex([]byte(text))))
+	if err == nil || !strings.Contains(err.Error(), "nothing written") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("out was written: %v", err)
+	}
+}
+
+func TestSiteResultsFlags(t *testing.T) {
+	_, _, args, _ := siteRepo(t)
+	for _, extra := range [][]string{
+		{},
+		{"--results", "r", "summary.json"},
+		{"--sha256", "x=1", "summary.json"},
+		{"--results", "r", "--sha256", "x"},
+		{"--results", "r", "--sha256", "x=1", "--sha256", "x=1"},
+		{"--results", "r", "--sha256", "nobody=1"},
+		// No result of any adapter.
+		{"--results", "r"},
+	} {
+		if err := cmdSite(append(slices.Clone(args), extra...)); err == nil {
+			t.Errorf("%q: no error", extra)
+		}
+	}
+}
+
+func mustRepo(t *testing.T, dir string) *repoFiles {
+	t.Helper()
+	repo, err := loadRepo(filepath.Join(dir, "corpus.lock"), filepath.Join(dir, "harness.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repo
 }
 
 // Every adapter of this repository states a scope, or the site refuses it.

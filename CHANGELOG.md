@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The `weekly` workflow gains a `site` job, which builds the results pages from the checker jobs' summaries and uploads them as an artifact, and `harness site --results` for it, which keeps a row for a checker with no result. Both this job and the summary uploads run only when the repository variable `PUBLISH_SITE` is `true` (#3).
 - Add `harness site`, which builds the results pages (overview, checker pages, methodology) from run summaries that `publish-check` accepts. Nothing publishes them. `adapter.toml` gains `scope`, the checker's stated scope, and `publish-check` refuses a `summary.json` over 1 MiB (#3).
 - The tsrs run image is pinned to the multi-arch digest of `debian:bookworm-slim`; the old digest was the arm64 image, so the adapter did not run on x86_64 (#3).
 - Add the `weekly` workflow, generated from `adapters/` with one job per adapter: every Monday over the pinned corpus, and over a fixed sample on pull requests that touch the harness or an adapter. No results are kept or published. Each adapter has a `build.sh` that pins what it builds or downloads (ez-checker v0.2.0, tsrs v7.1.0). `harness run --sample N` sends and scores about one test in N. A baselines tool's output is logged only when the run fails, and `--no-test-log`, which the workflow uses, logs no test name, checker stderr or baselines tool output (#3).

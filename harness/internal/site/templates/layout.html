@@ -28,7 +28,12 @@
 <table>
 <thead><tr><th>Checker</th><th>Stated scope</th><th>Version</th><th>Coverage</th><th>Exact match</th><th>Normalised match</th><th>Precision</th></tr></thead>
 <tbody>
-{{range .}}<tr>
+{{range .}}{{if .NoResult}}<tr>
+<th scope="row">{{.Name}}<br><small><a href="{{.ReadmeURL}}">adapter</a></small></th>
+<td class="text">{{.Checker.Scope}}</td>
+<td class="text" colspan="5">No result in this run.</td>
+</tr>
+{{else}}<tr>
 <th scope="row"><a href="checkers/{{.Name}}.html">{{.Name}}</a><br><small><a href="{{.ReadmeURL}}">adapter</a></small></th>
 <td class="text">{{.Checker.Scope}}</td>
 <td><code>{{.Version}}</code></td>
@@ -37,7 +42,7 @@
 <td>{{pct .All.Normalised .All.N}}<br><small>unambiguous {{pct .Unambiguous.Normalised .Unambiguous.N}}</small></td>
 <td>{{precision .All}}<br><small>unambiguous {{precision .Unambiguous}}</small><br><small>{{.All.Declined}} declined</small></td>{{end}}
 </tr>
-{{end}}</tbody>
+{{end}}{{end}}</tbody>
 </table>
 </div>
 {{end}}
