@@ -361,6 +361,8 @@ The harness language is chosen in M1. Requirements: no runtime beyond what GitHu
 
 Scoring happens only in the aggregate job, so the checker runner never holds the answers.
 
+As built so far, `weekly.yml` has Job 1 only, and it differs from the above until the aggregate job exists. `harness run` scores in the same pass, so each job builds the whole reference from the pin and holds the answers on the runner (the sandbox of 3.2 still mounts none of them). Each adapter's `build.sh` pins the checker's release and hashes, so a new release is taken by pull request, not resolved at run time (3.1). A full run's summary is kept as a run artifact; nothing is published.
+
 Trust boundary in CI (see 3.3):
 
 - **Checker jobs** run third-party code. They get no secrets, the workflow sets `permissions: contents: read` for them, they never receive the answers archive, and their only output is one uploaded artifact.

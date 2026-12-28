@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -69,6 +71,9 @@ type RunSummary struct {
 	Restarts          int            `json:"restarts"`
 	Aborted           string         `json:"aborted"`
 	Partial           bool           `json:"partial"`
+	// Sample is N of --sample: only about one test in N was sent and
+	// scored. Such a run is partial.
+	Sample int `json:"sample,omitempty"`
 	// SelfCheckPassed is false when the harness check of this run failed.
 	SelfCheckPassed bool  `json:"selfcheck_passed"`
 	Seconds         int64 `json:"seconds"`
@@ -170,6 +175,8 @@ type runSink struct {
 	input   *reference.TestInput
 	logged  int
 	abort   error
+	// sample, when over 1, sends and scores only the tests sampled picks.
+	sample int
 	// arch, when set, hashes the reference stream as `harness archive` does.
 	arch *pinArchives
 }
@@ -228,6 +235,11 @@ func (s *runSink) flush(status, detail string) {
 	if s.pending == nil {
 		return
 	}
+	// Without a test case there is no name to sample by.
+	if s.sample > 1 {
+		s.pending, s.input = nil, nil
+		return
+	}
 	s.sum.Tests++
 	s.sum.Statuses[status]++
 	for i := range s.pending {
@@ -241,6 +253,9 @@ func (s *runSink) run(qs []reference.Query) error {
 	s.pending, s.input = nil, nil
 	if in == nil {
 		return errors.New("queries without a test input")
+	}
+	if !sampled(in.Test, s.sample) {
+		return nil
 	}
 	suite, _, _ := strings.Cut(in.Test, "/")
 	var o *runner.Outcome
@@ -288,6 +303,16 @@ func (s *runSink) run(qs []reference.Query) error {
 	return nil
 }
 
+// sampled reports whether --sample n keeps the test. It depends on the name
+// alone, so the sample is the same in every run and for every checker.
+func sampled(test string, n int) bool {
+	if n <= 1 {
+		return true
+	}
+	h := sha256.Sum256([]byte(test))
+	return binary.BigEndian.Uint64(h[:8])%uint64(n) == 0
+}
+
 // sandboxFor picks the sandbox: a container when a runtime is available
 // (or asked for), local only when asked for.
 func sandboxFor(mode, runtime, image string, unpinned bool, ad *adapter.Adapter, build string, lim config.Limits) (runner.Sandbox, error) {
@@ -325,11 +350,13 @@ func sandboxFor(mode, runtime, image string, unpinned bool, ad *adapter.Adapter,
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	var unpinned bool
+	var sample int
 	var lockPath, configPath, out, filter, name, adaptersDir, buildDir, sandbox, runtime, image, baselines, version string
 	fs.StringVar(&lockPath, "lock", "corpus.lock", "path to corpus.lock")
 	fs.StringVar(&configPath, "config", "harness.toml", "path to harness.toml")
 	fs.StringVar(&out, "out", "", "write summary.json and selfcheck.json here (must not exist or be empty)")
 	fs.StringVar(&filter, "filter", "", "only baselines whose file name matches this glob (debugging; partial)")
+	fs.IntVar(&sample, "sample", 1, "send and score only about one test in N, the same ones every run; the result is partial and not publishable")
 	fs.StringVar(&name, "adapter", "", "adapter name (adapters/<name>/adapter.toml)")
 	fs.StringVar(&adaptersDir, "adapters", "adapters", "adapters directory")
 	fs.StringVar(&buildDir, "build", "", "the adapter's build directory (holds what run names under {build})")
@@ -344,6 +371,9 @@ func cmdRun(args []string) error {
 	}
 	if fs.NArg() != 0 || name == "" || out == "" {
 		return errors.New("run: --adapter and --out are required")
+	}
+	if sample < 1 {
+		return errors.New("run: --sample must be 1 or more")
 	}
 	repo, err := loadRepo(lockPath, configPath)
 	if err != nil {
@@ -375,7 +405,10 @@ func cmdRun(args []string) error {
 	start := time.Now()
 	sum := &RunSummary{Checker: ad.Name, Repository: ad.Repository, Kind: ad.Kind, Tag: l.Tag, Commit: l.Commit,
 		CheckerVersion: version, LockSHA256: repo.lockSHA256, ConfigSHA256: repo.configSHA256, AdapterSHA256: adapterSHA,
-		ParserVersion: parserVersion, Statuses: map[string]int{}, Partial: filter != ""}
+		ParserVersion: parserVersion, Statuses: map[string]int{}, Partial: filter != "" || sample > 1}
+	if sample > 1 {
+		sum.Sample = sample
+	}
 	var ans answerer
 	// libTmp holds the lib files mounted into a protocol adapter's
 	// container.
@@ -481,7 +514,7 @@ func cmdRun(args []string) error {
 	}
 	closeAnswerer := sync.OnceFunc(func() { ans.close(); removeLibs() })
 	defer closeAnswerer()
-	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum,
+	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum, sample: sample,
 		sc: score.New(normalise.Normalise, normalise.Version)}
 	if sink.arch, err = newPinArchives(l, co, "", ""); err != nil {
 		return err
@@ -503,7 +536,7 @@ func cmdRun(args []string) error {
 	res := sink.self.result()
 	fails := selfCheckFailures(res.Summary, &counts.Total, l.SelfCheck, counts.Partial)
 	if ad.Name == tsgoAdapter {
-		fails = append(fails, protocolSelfCheckFailures(sum.Summary, counts.Total.Unanchored, l.SelfCheck, counts.Partial)...)
+		fails = append(fails, protocolSelfCheckFailures(sum.Summary, counts.Total.Unanchored, l.SelfCheck, sum.Partial)...)
 	}
 	return finishRun(closeAnswerer, stop, out, sum, res, counts, fails)
 }
@@ -545,6 +578,9 @@ func writeRun(out string, sum *RunSummary, res *SelfCheck, counts *Counts, fails
 		return errors.New("self-check failed: " + strings.Join(fails, "; "))
 	case counts.Partial:
 		return errors.New("partial run (--filter): numbers are for debugging only")
+	case sum.Sample > 1 && sum.Summary.All.Covered == 0:
+		// A sample run checks that the adapter still works.
+		return errors.New("the checker answered no sampled query")
 	}
 	return nil
 }

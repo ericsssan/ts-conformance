@@ -15,7 +15,7 @@ harness selfcheck [--out DIR] [--filter GLOB]
 harness archive --out DIR
 harness archive --check
 harness verify [--inputs FILE] [--answers FILE]
-harness run --adapter NAME --out DIR [--build DIR] [--sandbox container|local] [--runtime docker|podman] [--image IMG [--unpinned-image]] [--baselines DIR] [--checker-version V] [--filter GLOB]
+harness run --adapter NAME --out DIR [--build DIR] [--sandbox container|local] [--runtime docker|podman] [--image IMG [--unpinned-image]] [--baselines DIR] [--checker-version V] [--filter GLOB] [--sample N]
 ```
 
 Every command first loads and validates `corpus.lock` and `harness.toml` (`--lock`, `--config` to point elsewhere).
@@ -39,7 +39,13 @@ Every command first loads and validates `corpus.lock` and `harness.toml` (`--loc
 
 `run --adapter tsgo` is the [tsgo self-check](../adapters/tsgo/README.md): it also fails on any answer that differs from the reference, or on more unanswered queries than `corpus.lock` allows.
 
+`run --sample N` sends and scores only about one test in N, picked by a hash of the test's name, so every run and every adapter get the same ones. The reference, its self-check and the archive hashes still cover the whole corpus. The summary says `partial` and records `sample`, so it is not publishable, and the run fails if the checker answered none of the sampled queries. For a baselines adapter the tool still runs over every test; only the scoring is sampled.
+
 `--filter` restricts to baseline files matching a glob, for debugging; counts are then partial, and a filtered self-check never passes (it exits non-zero with "partial run").
+
+## Weekly workflow
+
+`.github/workflows/weekly.yml` is generated from `adapters/` by `internal/workflow`, one job per adapter; `go test ./harness/internal/workflow -update` rewrites it, and the unit tests fail if the committed file differs. Each job runs `adapters/<name>/build.sh docker <work>`, which pins the checker and checks the hash of what it downloads, then `harness run` in the container sandbox. It runs on Mondays at 04:00 UTC, on manual dispatch and, with `--sample 20`, on pull requests that touch the harness or an adapter. Jobs have a read-only token, no secrets and no cache. A full run is checked with `publish-check` and kept, with the README's disclaimer, as a run artifact for 30 days; figures are not written to the log. Nothing is published.
 
 ## Test inputs
 

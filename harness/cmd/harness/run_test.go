@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -304,5 +305,51 @@ func TestRunArchiveHashes(t *testing.T) {
 	}
 	if part[0] == whole[0] || part[1] == whole[1] {
 		t.Errorf("a partial run hashes like the whole one: %v %v", part, whole)
+	}
+}
+
+// TestSample: --sample sends and scores only the tests it picks, while the
+// self-check and the archive hashes still cover every test.
+func TestSample(t *testing.T) {
+	// The pick depends on the name alone, so it is the same in every run.
+	n := 0
+	for i := range 2000 {
+		name := fmt.Sprintf("compiler/t%d", i)
+		if sampled(name, 20) != sampled(name, 20) || !sampled(name, 1) {
+			t.Fatal("unstable sample")
+		}
+		if sampled(name, 20) {
+			n++
+		}
+	}
+	if n < 60 || n > 140 {
+		t.Errorf("%d of 2000 sampled at 1 in 20", n)
+	}
+	run := func(sample int) (*RunSummary, *SelfCheck, score.Summary) {
+		sum := &RunSummary{Statuses: map[string]int{}}
+		sink := &runSink{self: newSelfScorer(nil), ans: &baselinesAnswerer{dir: t.TempDir()}, ad: &adapter.Adapter{},
+			sum: sum, sample: sample, sc: score.New(normalise.Normalise, normalise.Version)}
+		if _, err := reference.BuildSuite("compiler", "testdata/fixture/baselines", "testdata/fixture", &reference.Outputs{Answers: sink, Inputs: sink}, ""); err != nil {
+			t.Fatal(err)
+		}
+		sink.flush(score.StatusCrash, "")
+		return sum, sink.self.result(), sink.sc.S
+	}
+	whole, wholeSelf, wholeScore := run(1)
+	part, partSelf, partScore := run(2)
+	want := 0
+	for _, v := range []string{"errs", "multi", "simple"} {
+		if sampled("compiler/"+v, 2) {
+			want++
+		}
+	}
+	if want == 0 || want == whole.Tests {
+		t.Fatalf("the fixture sample keeps %d of %d tests", want, whole.Tests)
+	}
+	if part.Tests != want || partScore.All.N >= wholeScore.All.N {
+		t.Errorf("sampled %d tests (want %d), N %d of %d", part.Tests, want, partScore.All.N, wholeScore.All.N)
+	}
+	if partSelf.Summary.All.N != wholeSelf.Summary.All.N {
+		t.Errorf("self-check N %d, whole %d", partSelf.Summary.All.N, wholeSelf.Summary.All.N)
 	}
 }
