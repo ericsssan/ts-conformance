@@ -283,8 +283,8 @@ func TestWriteOutput(t *testing.T) {
 			t.Error("second run ran")
 			return writeThenFail(dir)
 		})
-		if err == nil {
-			t.Error("second run: no error")
+		if err == nil || !strings.Contains(err.Error(), claimName) {
+			t.Errorf("second run: want claim diagnostic, got %v", err)
 		}
 	}
 	err = writeOutput(claimed, false, func(dir string) error {
@@ -298,7 +298,12 @@ func TestWriteOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second()
+	if err := writeOutput(claimed, false, func(string) error {
+		t.Error("run started in a nonempty directory")
+		return nil
+	}); err == nil || !strings.Contains(err.Error(), "is not empty") {
+		t.Errorf("completed directory: want nonempty diagnostic, got %v", err)
+	}
 	if got := names(claimed); got != "counts.json queries tests types" {
 		t.Errorf("first run: left %q", got)
 	}
@@ -333,5 +338,73 @@ func TestWriteOutput(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(other, "types", "keep")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestClaimableOutputDirDoesNotWrite(t *testing.T) {
+	parent := t.TempDir()
+	want := filepath.Join(parent, "out")
+	got, err := claimableOutputDir(parent + "/missing/../out")
+	if err != nil || got != want {
+		t.Fatalf("output directory = %q, %v; want %q", got, err, want)
+	}
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+		t.Fatalf("validation changed the fixture: %v, %v", entries, err)
+	}
+}
+
+func TestOutputClaimExclusiveAndOwned(t *testing.T) {
+	dir := t.TempDir()
+	claim, err := createOutputClaim(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = claim.Close() })
+	if second, err := createOutputClaim(dir); err == nil {
+		second.Close()
+		t.Fatal("a second claim was opened")
+	} else if !strings.Contains(err.Error(), claimName) {
+		t.Fatalf("second claim: %v", err)
+	}
+	if err := os.Rename(claim.Name(), filepath.Join(dir, "original")); err != nil {
+		t.Fatal(err)
+	}
+	const replacement = "replacement"
+	if err := os.WriteFile(claim.Name(), []byte(replacement), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := releaseOutputClaim(claim); err == nil || !strings.Contains(err.Error(), "changed during the run") {
+		t.Fatalf("release of replaced claim: %v", err)
+	}
+	if got, err := os.ReadFile(claim.Name()); err != nil || string(got) != replacement {
+		t.Fatalf("replacement claim: %q, %v", got, err)
+	}
+}
+
+func TestOutputClaimCompanion(t *testing.T) {
+	dir := t.TempDir()
+	companion := filepath.Join(dir, claimCompanion)
+	const content = "AppleDouble"
+	if err := os.WriteFile(companion, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var ran bool
+	if err := writeOutput(dir, false, func(string) error {
+		ran = true
+		return nil
+	}); err != nil || !ran {
+		t.Fatalf("companion-only directory: ran %v, error %v", ran, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, claimName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("owned claim after release: %v", err)
+	}
+	if got, err := os.ReadFile(companion); err != nil || string(got) != content {
+		t.Fatalf("companion after release: %q, %v", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "._other"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claimableOutputDir(dir); err == nil || !strings.Contains(err.Error(), "is not empty") {
+		t.Fatalf("unrelated companion: %v", err)
 	}
 }

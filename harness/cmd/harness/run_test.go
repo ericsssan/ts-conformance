@@ -19,6 +19,34 @@ import (
 	"github.com/ericsssan/ts-conformance/harness/internal/score"
 )
 
+func TestRunRefusesClaimedOutput(t *testing.T) {
+	out := t.TempDir()
+	for _, name := range []string{claimName, "!keep"} {
+		if err := os.WriteFile(filepath.Join(out, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := filepath.Join("..", "..", "..")
+	err := cmdRun([]string{
+		"--lock", filepath.Join(root, "corpus.lock"),
+		"--config", filepath.Join(root, "harness.toml"),
+		"--adapters", filepath.Join(root, "adapters"),
+		"--adapter", "tsgo", "--out", out,
+	})
+	if err == nil || !strings.Contains(err.Error(), claimName) {
+		t.Fatalf("run with a claimed directory: %v", err)
+	}
+	entries, err := os.ReadDir(out)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("output directory after refusal: %v, %v", entries, err)
+	}
+	for _, name := range []string{claimName, "!keep"} {
+		if got, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(got) != name {
+			t.Errorf("%s after refusal: %q, %v", name, got, err)
+		}
+	}
+}
+
 // TestBaselinesAdapter scores tsrs-style output for the fixture corpus: the
 // checker's `.types` files are the reference's with one type changed, one
 // file missing and one placeholder answer.
