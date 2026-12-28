@@ -55,6 +55,22 @@ func TestSite(t *testing.T) {
 	}
 }
 
+func TestSiteNormalizesOutput(t *testing.T) {
+	dir, out, args, good := siteRepo(t)
+	p := filepath.Join(dir, "summary.json")
+	writeFile(t, p, marshal(t, good))
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+	if err := cmdSite(append(args, "--out", out+sep+"."+sep, p)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // One summary publish-check refuses stops the whole site.
 func TestSiteRefusesUnpublishable(t *testing.T) {
 	dir, out, args, good := siteRepo(t)

@@ -94,7 +94,7 @@ const job = `  NAME:
           set -- --adapter NAME --build "$RUNNER_TEMP/build/adapter" \
             --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
             --no-test-log
-          # Written by build.sh where adapter.toml does not pin the checker.
+          # When build.sh reports the version it built, pass it to the harness.
           if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
           fi

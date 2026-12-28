@@ -48,6 +48,8 @@ func cmdSite(args []string) error {
 	if results == "" && len(hashes) != 0 {
 		return errors.New("site: --sha256 goes with --results")
 	}
+	// Check the same path that filepath.Join will use for the page writes.
+	out = filepath.Clean(out)
 	repo, err := loadRepo(lockPath, configPath)
 	if err != nil {
 		return err

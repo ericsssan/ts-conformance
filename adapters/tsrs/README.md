@@ -12,7 +12,7 @@ harness run --adapter tsrs --baselines <dir of <suite>/<variant>.types> --out <d
 
 ## Build
 
-No release ships `tsrs-test`. `adapters/tsrs/build.sh docker <work>` builds it from the pinned release in containers and writes `<work>/adapter` for `--build` and `<work>/checker-version`. It needs the toolchain in the release's `rust-toolchain.toml` plus `cmake`, on Debian bookworm (the run image). `tsrs-test` also reads `testdata/known-differences.txt` under the directory it was compiled in; `build.sh` compiles under `/adapter/src` and puts an empty one there:
+No release ships `tsrs-test`. `adapters/tsrs/build.sh docker <work>` builds it from the pinned release in containers and writes `<work>/adapter` for `--build` and `<work>/checker-version`. When building by hand, check out the exact tsrs commit pinned in `build.sh`. Without `--checker-version`, the harness records the version pinned in `adapter.toml`. The build needs the toolchain in the release's `rust-toolchain.toml` plus `cmake`, on Debian bookworm (the run image). `tsrs-test` also reads `testdata/known-differences.txt` under the directory it was compiled in; `build.sh` compiles under `/adapter/src` and puts an empty one there:
 
 ```
 cargo fetch --locked                                                     # with network

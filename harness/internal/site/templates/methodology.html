@@ -12,7 +12,7 @@
 <h2>How a checker is run</h2>
 <p>Every adapter runs in a container with no network and a read-only root file system, and is never given the expected types. Scoring is the same for every checker. How a checker is asked and limited depends on the kind of its adapter.</p>
 <p>A protocol adapter is asked one test at a time, limited to {{.TimeoutSecs}} seconds and {{.MemoryBytes}} bytes of memory per test. It is given the test's files and options and the positions to type.</p>
-<p>A baselines adapter is the checker's own test runner. It runs once over the whole test tree, in one container limited to {{.MemoryBytes}} bytes of memory for all of its jobs together, and is stopped after {{.ToolMinutes}} minutes. Per-test limits are the runner's own flags. It is given no positions: its entries are matched to the reference by file, line and text.</p>
+<p>A baselines adapter is the checker's own test runner. It runs once over the whole test tree, in one container limited to {{.MemoryBytes}} bytes of memory for all of its jobs together, and is stopped after {{.ToolMinutes}} minutes. Per-test limits are the runner's own flags. It is given no positions. The harness caps each <code>.types</code> file before parsing and matches its entries to the reference by file, line, text and text anchor.</p>
 {{range .Rows}}{{if .Command}}<p>{{.Name}} has a baselines adapter and is run as <code>{{.Command}}</code>.</p>
 {{end}}{{end}}<h2>Limitations</h2>
 <ul>
