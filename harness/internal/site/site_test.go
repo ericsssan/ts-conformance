@@ -159,3 +159,23 @@ func TestMethodologyBaselines(t *testing.T) {
 		}
 	}
 }
+
+// A checker without a result keeps its row, in order, and has no page.
+func TestNoResult(t *testing.T) {
+	in := madeUp(t)
+	in.Checkers = append(in.Checkers, Checker{Name: "mid", Scope: hostile, NoResult: true})
+	pages := build(t, in)
+	index := pages["index.html"]
+	a, m, z := strings.Index(index, "Scope of alpha."), strings.Index(index, "No result in this run."), strings.Index(index, "Scope of zed.")
+	if !(a < m && m < z) {
+		t.Errorf("rows at %d, %d, %d", a, m, z)
+	}
+	if _, ok := pages["checkers/mid.html"]; ok {
+		t.Error("a page without a result")
+	}
+	for name, p := range pages {
+		if strings.Contains(p, "<script") || strings.Contains(p, "--adapter mid ") {
+			t.Errorf("%s: markup or a command for mid", name)
+		}
+	}
+}

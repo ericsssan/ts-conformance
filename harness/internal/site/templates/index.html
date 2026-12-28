@@ -6,6 +6,6 @@
 {{template "table" .Rows}}{{end}}<h2>Reproduce</h2>
 {{range .References}}<h3>{{.Name}}</h3>
 <pre><code>{{.Reproduce}}</code></pre>
-{{end}}{{range .Rows}}<h3>{{.Name}}</h3>
+{{end}}{{range .Rows}}{{if not .NoResult}}<h3>{{.Name}}</h3>
 <pre><code>{{.Reproduce}}</code></pre>
-{{end}}{{template "foot" .}}{{end}}
+{{end}}{{end}}{{template "foot" .}}{{end}}
