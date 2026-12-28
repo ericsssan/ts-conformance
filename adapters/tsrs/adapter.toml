@@ -12,7 +12,8 @@ kind        = "baselines"
 run         = ["{build}/bin/tsrs-test", "run", "--baselines", "types", "--jobs", "4", "--timeout", "30", "--mem-limit", "3000", "--quiet"]
 env         = ["TSRS_TESTDATA={tests}", "TSRS_TEST_RESULTS={out}"]
 output_suffix = ".types.actual"
-# tsrs-test links the C library dynamically; build it on Debian bookworm.
-image       = "docker.io/library/debian@sha256:898b9f95fe67a02cfcc6bf94ad4876c4294e434edc9052e858cb430c2af40ec5"
+# tsrs-test links the C library dynamically; build it on Debian bookworm. The
+# digest is of the bookworm-slim multi-arch index, not of one platform.
+image       = "docker.io/library/debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 lib         = "own"
 maintainers = []

@@ -1,0 +1,216 @@
+# Generated from adapters/ by harness/internal/workflow. Do not edit; run
+#   go test ./harness/internal/workflow -update
+#
+# Weekly, every adapter is run over the pinned corpus. A pull request that
+# touches the harness or an adapter runs a fixed sample instead. No results
+# are kept or published before the launch rule is met (DESIGN.md 5.2, 9).
+name: weekly
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/weekly.yml
+      - adapters/**
+      - corpus.lock
+      - go.mod
+      - go.sum
+      - harness.toml
+      - harness/**
+      - tools/span-dumper/**
+
+# Checker code is third-party code: no secrets, a read-only token, and no
+# cache shared between jobs (DESIGN.md 3.3).
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ez-checker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build the adapter
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          trap 'printf "\n::%s::\n" "$token"' EXIT
+          sh adapters/ez-checker/build.sh docker "$RUNNER_TEMP/build" 2>&1
+      - name: build the harness
+        run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
+      - name: fetch the pin
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+        run: |
+          mkdir -m 700 "$TS_CONFORMANCE_CACHE"
+          "$RUNNER_TEMP/harness" fetch
+      - name: run
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+          SAMPLE: ${{ github.event_name == 'pull_request' && '20' || '1' }}
+        run: |
+          set -- --adapter ez-checker --build "$RUNNER_TEMP/build/adapter" \
+            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
+            --no-test-log
+          # Written by build.sh where adapter.toml does not pin the checker.
+          if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
+            set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
+          fi
+          docker pull -q "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/ez-checker/adapter.toml)"
+          "$RUNNER_TEMP/harness" run "$@" >/dev/null
+      # A full run must be a complete run of the pinned inputs.
+      - name: publish-check
+        if: github.event_name != 'pull_request'
+        run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
+
+  ezno:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build the adapter
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          trap 'printf "\n::%s::\n" "$token"' EXIT
+          sh adapters/ezno/build.sh docker "$RUNNER_TEMP/build" 2>&1
+      - name: build the harness
+        run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
+      - name: fetch the pin
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+        run: |
+          mkdir -m 700 "$TS_CONFORMANCE_CACHE"
+          "$RUNNER_TEMP/harness" fetch
+      - name: run
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+          SAMPLE: ${{ github.event_name == 'pull_request' && '20' || '1' }}
+        run: |
+          set -- --adapter ezno --build "$RUNNER_TEMP/build/adapter" \
+            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
+            --no-test-log
+          # Written by build.sh where adapter.toml does not pin the checker.
+          if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
+            set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
+          fi
+          docker pull -q "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/ezno/adapter.toml)"
+          "$RUNNER_TEMP/harness" run "$@" >/dev/null
+      # A full run must be a complete run of the pinned inputs.
+      - name: publish-check
+        if: github.event_name != 'pull_request'
+        run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
+
+  tsgo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build the adapter
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          trap 'printf "\n::%s::\n" "$token"' EXIT
+          sh adapters/tsgo/build.sh docker "$RUNNER_TEMP/build" 2>&1
+      - name: build the harness
+        run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
+      - name: fetch the pin
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+        run: |
+          mkdir -m 700 "$TS_CONFORMANCE_CACHE"
+          "$RUNNER_TEMP/harness" fetch
+      - name: run
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+          SAMPLE: ${{ github.event_name == 'pull_request' && '20' || '1' }}
+        run: |
+          set -- --adapter tsgo --build "$RUNNER_TEMP/build/adapter" \
+            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
+            --no-test-log
+          # Written by build.sh where adapter.toml does not pin the checker.
+          if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
+            set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
+          fi
+          docker pull -q "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/tsgo/adapter.toml)"
+          "$RUNNER_TEMP/harness" run "$@" >/dev/null
+      # A full run must be a complete run of the pinned inputs.
+      - name: publish-check
+        if: github.event_name != 'pull_request'
+        run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'
+
+  tsrs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build the adapter
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          trap 'printf "\n::%s::\n" "$token"' EXIT
+          sh adapters/tsrs/build.sh docker "$RUNNER_TEMP/build" 2>&1
+      - name: build the harness
+        run: go build -p 4 -o "$RUNNER_TEMP/harness" ./harness/cmd/harness
+      - name: fetch the pin
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+        run: |
+          mkdir -m 700 "$TS_CONFORMANCE_CACHE"
+          "$RUNNER_TEMP/harness" fetch
+      - name: run
+        env:
+          TS_CONFORMANCE_CACHE: ${{ runner.temp }}/ts-conformance
+          SAMPLE: ${{ github.event_name == 'pull_request' && '20' || '1' }}
+        run: |
+          set -- --adapter tsrs --build "$RUNNER_TEMP/build/adapter" \
+            --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
+            --no-test-log
+          # Written by build.sh where adapter.toml does not pin the checker.
+          if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
+            set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"
+          fi
+          docker pull -q "$(sed -n 's/^image *= *"\(.*\)"$/\1/p' adapters/tsrs/adapter.toml)"
+          "$RUNNER_TEMP/harness" run "$@" >/dev/null
+      # A full run must be a complete run of the pinned inputs.
+      - name: publish-check
+        if: github.event_name != 'pull_request'
+        run: '"$RUNNER_TEMP/harness" publish-check "$RUNNER_TEMP/out/summary.json"'

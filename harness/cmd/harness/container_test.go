@@ -31,9 +31,13 @@ func fakeRuntime(t *testing.T, body string) string {
 }
 
 func fakeBaselines(dir string) (*baselinesAnswerer, error) {
+	return fakeBaselinesLogging(dir, false)
+}
+
+func fakeBaselinesLogging(dir string, noTestLog bool) (*baselinesAnswerer, error) {
 	c := &runner.Container{Runtime: "docker", Image: "x", MemoryBytes: 1, DiskBytes: 1, Pids: 1}
 	co := &corpus.Corpus{Lock: &lock.Lock{}, TestsDir: dir}
-	return runBaselinesContainer(&adapter.Adapter{Name: "fake", Run: []string{"/bin/tool"}}, c, co, map[string]string{"compiler": ""}, map[string][]byte{"lib.d.ts": []byte("x\n")})
+	return runBaselinesContainer(&adapter.Adapter{Name: "fake", Run: []string{"/bin/tool"}}, c, co, map[string]string{"compiler": ""}, map[string][]byte{"lib.d.ts": []byte("x\n")}, noTestLog)
 }
 
 // waitFile waits for a fake runtime to create path.
@@ -207,7 +211,7 @@ mkdir -p compiler/d/e other/d && echo x > compiler/d/e/f && echo x > other/d/f &
 echo x > compiler/a.types && ! mv compiler moved &&
 chmod 000 compiler/d/e compiler/d other/d other && { chmod 000 compiler . || true; }`}}
 	b, err := runBaselinesContainer(ad, c, &corpus.Corpus{Lock: &lock.Lock{}, TestsDir: tests}, map[string]string{"compiler": ""},
-		map[string][]byte{"lib.d.ts": []byte("x\n")})
+		map[string][]byte{"lib.d.ts": []byte("x\n")}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

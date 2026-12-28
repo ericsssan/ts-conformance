@@ -5,6 +5,8 @@ answers the same protocol as every checker, so it exercises test extraction,
 options, anchoring, the protocol and scoring. It is a reference row, not a
 checker.
 
+`adapters/tsgo/build.sh docker <work>` builds it in containers and writes `<work>/adapter` for `--build`.
+
 It is the `TestProtocol` entry point of the
 [span dumper binary](../../tools/span-dumper/README.md), which has the build
 and run commands. For each request it compiles the files with the case options

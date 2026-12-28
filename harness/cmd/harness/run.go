@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,7 +16,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -69,6 +70,9 @@ type RunSummary struct {
 	Restarts          int            `json:"restarts"`
 	Aborted           string         `json:"aborted"`
 	Partial           bool           `json:"partial"`
+	// Sample is N of --sample: only about one test in N was sent and
+	// scored. Such a run is partial.
+	Sample int `json:"sample,omitempty"`
 	// SelfCheckPassed is false when the harness check of this run failed.
 	SelfCheckPassed bool  `json:"selfcheck_passed"`
 	Seconds         int64 `json:"seconds"`
@@ -170,6 +174,10 @@ type runSink struct {
 	input   *reference.TestInput
 	logged  int
 	abort   error
+	// noTestLog logs no test name and no checker stderr.
+	noTestLog bool
+	// sample, when over 1, sends and scores only the tests sampled picks.
+	sample int
 	// arch, when set, hashes the reference stream as `harness archive` does.
 	arch *pinArchives
 }
@@ -228,6 +236,11 @@ func (s *runSink) flush(status, detail string) {
 	if s.pending == nil {
 		return
 	}
+	// Without a test case there is no name to sample by.
+	if s.sample > 1 {
+		s.pending, s.input = nil, nil
+		return
+	}
 	s.sum.Tests++
 	s.sum.Statuses[status]++
 	for i := range s.pending {
@@ -241,6 +254,9 @@ func (s *runSink) run(qs []reference.Query) error {
 	s.pending, s.input = nil, nil
 	if in == nil {
 		return errors.New("queries without a test input")
+	}
+	if !sampled(in.Test, s.sample) {
+		return nil
 	}
 	suite, _, _ := strings.Cut(in.Test, "/")
 	var o *runner.Outcome
@@ -262,7 +278,7 @@ func (s *runSink) run(qs []reference.Query) error {
 	}
 	s.sum.Tests++
 	s.sum.Statuses[o.Status]++
-	if (o.Status != score.StatusOK || len(o.Stderr) > 0) && s.logged < maxLoggedTests && o.Status != score.StatusInvalidPath && s.abort == nil {
+	if !s.noTestLog && (o.Status != score.StatusOK || len(o.Stderr) > 0) && s.logged < maxLoggedTests && o.Status != score.StatusInvalidPath && s.abort == nil {
 		// Adapter output is untrusted: every line is quoted, so escapes
 		// and `::` workflow commands never reach a terminal or CI log.
 		s.logged++
@@ -286,6 +302,16 @@ func (s *runSink) run(qs []reference.Query) error {
 		s.sc.Add(&recs[i], t)
 	}
 	return nil
+}
+
+// sampled reports whether --sample n keeps the test. It depends on the name
+// alone, so the sample is the same in every run and for every checker.
+func sampled(test string, n int) bool {
+	if n <= 1 {
+		return true
+	}
+	h := sha256.Sum256([]byte(test))
+	return binary.BigEndian.Uint64(h[:8])%uint64(n) == 0
 }
 
 // sandboxFor picks the sandbox: a container when a runtime is available
@@ -324,12 +350,14 @@ func sandboxFor(mode, runtime, image string, unpinned bool, ad *adapter.Adapter,
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	var unpinned bool
+	var unpinned, noTestLog bool
+	var sample int
 	var lockPath, configPath, out, filter, name, adaptersDir, buildDir, sandbox, runtime, image, baselines, version string
 	fs.StringVar(&lockPath, "lock", "corpus.lock", "path to corpus.lock")
 	fs.StringVar(&configPath, "config", "harness.toml", "path to harness.toml")
 	fs.StringVar(&out, "out", "", "write summary.json and selfcheck.json here (must not exist or be empty)")
 	fs.StringVar(&filter, "filter", "", "only baselines whose file name matches this glob (debugging; partial)")
+	fs.IntVar(&sample, "sample", 1, "send and score only about one test in N, the same ones every run; the result is partial and not publishable")
 	fs.StringVar(&name, "adapter", "", "adapter name (adapters/<name>/adapter.toml)")
 	fs.StringVar(&adaptersDir, "adapters", "adapters", "adapters directory")
 	fs.StringVar(&buildDir, "build", "", "the adapter's build directory (holds what run names under {build})")
@@ -337,6 +365,7 @@ func cmdRun(args []string) error {
 	fs.StringVar(&runtime, "runtime", "", "docker or podman (default: the first that answers)")
 	fs.StringVar(&image, "image", "", "container image (default: adapter.toml image)")
 	fs.StringVar(&version, "checker-version", "", "release tag or commit of the checker in --build or --baselines, when adapter.toml does not pin it; a result without one is not publishable")
+	fs.BoolVar(&noTestLog, "no-test-log", false, "log no test name, checker stderr or baselines tool output; a failed run logs how many tests ended with each status")
 	fs.BoolVar(&unpinned, "unpinned-image", false, "accept an --image not pinned by digest (debugging only; recorded as unpinned)")
 	fs.StringVar(&baselines, "baselines", "", "baselines adapters: a directory the checker already wrote <suite>/<variant>.types into; without it the harness runs the checker UNSANDBOXED on the host, debugging only, and only with an explicit --sandbox local")
 	if err := fs.Parse(args); err != nil {
@@ -344,6 +373,9 @@ func cmdRun(args []string) error {
 	}
 	if fs.NArg() != 0 || name == "" || out == "" {
 		return errors.New("run: --adapter and --out are required")
+	}
+	if sample < 1 {
+		return errors.New("run: --sample must be 1 or more")
 	}
 	repo, err := loadRepo(lockPath, configPath)
 	if err != nil {
@@ -375,8 +407,13 @@ func cmdRun(args []string) error {
 	start := time.Now()
 	sum := &RunSummary{Checker: ad.Name, Repository: ad.Repository, Kind: ad.Kind, Tag: l.Tag, Commit: l.Commit,
 		CheckerVersion: version, LockSHA256: repo.lockSHA256, ConfigSHA256: repo.configSHA256, AdapterSHA256: adapterSHA,
-		ParserVersion: parserVersion, Statuses: map[string]int{}, Partial: filter != ""}
+		ParserVersion: parserVersion, Statuses: map[string]int{}, Partial: filter != "" || sample > 1}
+	if sample > 1 {
+		sum.Sample = sample
+	}
 	var ans answerer
+	// toolOutput is what a baselines tool printed.
+	var toolOutput []byte
 	// libTmp holds the lib files mounted into a protocol adapter's
 	// container.
 	var libTmp string
@@ -459,7 +496,7 @@ func cmdRun(args []string) error {
 			if err != nil {
 				return err
 			}
-			if ba, err = runBaselinesContainer(ad, c, co, roots, libs); err != nil {
+			if ba, err = runBaselinesContainer(ad, c, co, roots, libs, noTestLog); err != nil {
 				return err
 			}
 			sum.Image, sum.ImagePin = c.Image, "digest"
@@ -468,12 +505,12 @@ func cmdRun(args []string) error {
 			}
 			sum.Sandbox, sum.DebugOnly = ba.sandbox, sum.ImagePin != "digest"
 		} else {
-			if ba, err = newBaselinesAnswerer(ad, baselines, buildDir, sandbox, co, roots); err != nil {
+			if ba, err = newBaselinesAnswerer(ad, baselines, buildDir, sandbox, co, roots, noTestLog); err != nil {
 				return err
 			}
 			sum.Sandbox, sum.DebugOnly = ba.sandbox, true
 		}
-		ans = ba
+		ans, toolOutput = ba, ba.output
 		if ba.stop != nil {
 			stop = ba.stop
 			defer stop()
@@ -481,7 +518,7 @@ func cmdRun(args []string) error {
 	}
 	closeAnswerer := sync.OnceFunc(func() { ans.close(); removeLibs() })
 	defer closeAnswerer()
-	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum,
+	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum, sample: sample, noTestLog: noTestLog,
 		sc: score.New(normalise.Normalise, normalise.Version)}
 	if sink.arch, err = newPinArchives(l, co, "", ""); err != nil {
 		return err
@@ -503,9 +540,32 @@ func cmdRun(args []string) error {
 	res := sink.self.result()
 	fails := selfCheckFailures(res.Summary, &counts.Total, l.SelfCheck, counts.Partial)
 	if ad.Name == tsgoAdapter {
-		fails = append(fails, protocolSelfCheckFailures(sum.Summary, counts.Total.Unanchored, l.SelfCheck, counts.Partial)...)
+		fails = append(fails, protocolSelfCheckFailures(sum.Summary, counts.Total.Unanchored, l.SelfCheck, sum.Partial)...)
 	}
-	return finishRun(closeAnswerer, stop, out, sum, res, counts, fails)
+	err = finishRun(closeAnswerer, stop, out, sum, res, counts, fails)
+	if err != nil {
+		logFailure(ad.Name, toolOutput, sum, noTestLog)
+	}
+	return err
+}
+
+// logFailure logs what helps to diagnose a failed run and is left out of the
+// log of a successful one: with noTestLog how many tests ended with each
+// status, else a baselines tool's output.
+func logFailure(name string, toolOutput []byte, sum *RunSummary, noTestLog bool) {
+	logTool(name, toolOutput, noTestLog)
+	if noTestLog {
+		logf(fmt.Sprintf("harness run: tests %d: %s", sum.Tests, statusCounts(sum.Statuses)))
+	}
+}
+
+// statusCounts lists the statuses by name, each with its number of tests.
+func statusCounts(statuses map[string]int) string {
+	var st []string
+	for _, k := range slices.Sorted(maps.Keys(statuses)) {
+		st = append(st, fmt.Sprintf("%s %d", k, statuses[k]))
+	}
+	return strings.Join(st, ", ")
 }
 
 // finishRun cleans up while signals are still watched, then stops watching,
@@ -545,6 +605,9 @@ func writeRun(out string, sum *RunSummary, res *SelfCheck, counts *Counts, fails
 		return errors.New("self-check failed: " + strings.Join(fails, "; "))
 	case counts.Partial:
 		return errors.New("partial run (--filter): numbers are for debugging only")
+	case sum.Sample > 1 && sum.Summary.All.Covered == 0:
+		// A sample run checks that the adapter still works.
+		return errors.New("the checker answered no sampled query")
 	}
 	return nil
 }
@@ -630,16 +693,7 @@ func formatRun(s *RunSummary, self *SelfCheck) string {
 		score.Pct(a.Normalised, a.Covered), score.Pct(u.Normalised, u.Covered), a.Declined(), u.Declined(), a.Wrong(), a.TrivialMatches)
 	fmt.Fprintf(&b, "  without error tests: coverage %s, exact %s, normalised %s\n",
 		score.Pct(ne.Covered, ne.N), score.Pct(ne.Exact, ne.N), score.Pct(ne.Normalised, ne.N))
-	keys := make([]string, 0, len(s.Statuses))
-	for k := range s.Statuses {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var st []string
-	for _, k := range keys {
-		st = append(st, fmt.Sprintf("%s %d", k, s.Statuses[k]))
-	}
-	fmt.Fprintf(&b, "  tests       %d: %s; restarts %d; %ds\n", s.Tests, strings.Join(st, ", "), s.Restarts, s.Seconds)
+	fmt.Fprintf(&b, "  tests       %d: %s; restarts %d; %ds\n", s.Tests, statusCounts(s.Statuses), s.Restarts, s.Seconds)
 	sa, su := self.Summary.All, self.Summary.Unambiguous
 	fmt.Fprintf(&b, "self-check: N=%d covered=%s exact=%s normalised=%s (unambiguous exact %s); pass=%v\n",
 		sa.N, score.Pct(sa.Covered, sa.N), score.Pct(sa.Exact, sa.N), score.Pct(sa.Normalised, sa.N), score.Pct(su.Exact, su.N), self.Pass)
@@ -656,6 +710,8 @@ type baselinesAnswerer struct {
 	roots   map[string]string
 	sandbox string
 	tmp     string
+	// output is what the tool printed, for the log of a run that fails.
+	output []byte
 	// stop ends the signal watch that removes tmp and the tool's container;
 	// it is nil when there is nothing to remove.
 	stop func()
@@ -699,7 +755,7 @@ func restoreModes(dir string, roots map[string]string) {
 	}
 }
 
-func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *corpus.Corpus, roots map[string]string) (*baselinesAnswerer, error) {
+func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *corpus.Corpus, roots map[string]string, noTestLog bool) (*baselinesAnswerer, error) {
 	b := &baselinesAnswerer{commit: co.Lock.Commit, dir: dir, roots: roots, sandbox: "given"}
 	if dir == "" {
 		if sandbox != "local" {
@@ -734,8 +790,9 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 		cmd.Stdout, cmd.Stderr = outBuf, outBuf
 		logf("harness run: " + safetext.Quote(strings.Join(argv, " ")))
 		err = cmd.Run()
-		logTool(ad.Name, outBuf.b)
+		b.output = outBuf.b
 		if err := b.accept(ad, err); err != nil {
+			logTool(ad.Name, b.output, noTestLog)
 			return fail(err)
 		}
 		return b, nil
@@ -747,7 +804,12 @@ func newBaselinesAnswerer(ad *adapter.Adapter, dir, build, sandbox string, co *c
 	return b, nil
 }
 
-func logTool(name string, out []byte) {
+// logTool logs what a baselines tool printed, which can hold its own result
+// tables, so nothing of it with noTestLog.
+func logTool(name string, out []byte, noTestLog bool) {
+	if noTestLog {
+		return
+	}
 	for _, l := range safetext.Lines(out, 50) {
 		logf("  " + name + " " + l)
 	}
@@ -776,7 +838,7 @@ const toolTimeout = 30 * time.Minute
 // and the pinned lib files, all read-only, and a fresh output directory. The
 // expected answers are never mounted: in the promoted layout they sit next
 // to the tests directory, not inside it.
-func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.Corpus, roots map[string]string, libs map[string][]byte) (*baselinesAnswerer, error) {
+func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.Corpus, roots map[string]string, libs map[string][]byte, noTestLog bool) (*baselinesAnswerer, error) {
 	// 0700, so the world-writable output directory below is unreachable for
 	// other users of the host.
 	tmp, err := os.MkdirTemp("", "ts-conformance-baselines-")
@@ -865,14 +927,14 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 			if full != nil {
 				c.Kill(cmd)
 				<-done
-				logTool(ad.Name, outBuf.b)
+				logTool(ad.Name, outBuf.b, noTestLog)
 				restoreModes(b.dir, roots)
 				removeAsContainer(c, roots)
 				return fail(full)
 			}
 		}
 	}
-	logTool(ad.Name, outBuf.b)
+	b.output = outBuf.b
 	if oom {
 		logf("harness run: " + ad.Name + " had a process killed for memory")
 	}
@@ -882,6 +944,7 @@ func runBaselinesContainer(ad *adapter.Adapter, c *runner.Container, co *corpus.
 	restoreModes(b.dir, roots)
 	removeAsContainer(c, roots)
 	if err := b.accept(ad, err); err != nil {
+		logTool(ad.Name, b.output, noTestLog)
 		return fail(err)
 	}
 	return b, nil
