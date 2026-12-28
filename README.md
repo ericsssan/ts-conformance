@@ -26,7 +26,7 @@ Results will be refreshed weekly by CI against a pinned TypeScript release and p
 
 ## Status
 
-**Building M1.** The harness can fetch the pinned corpus, parse tsgo's `.types` baselines into tier 1 reference records and run the tier 1 self-check. The pinned tsgo can also be run through the adapter protocol as a [reference row](adapters/tsgo/README.md), which CI does. CI also builds and tests the [Ezno adapter](adapters/ezno/README.md). A [weekly workflow](harness/README.md#weekly-workflow) runs every adapter. No results are kept or published until the [launch rule](docs/DESIGN.md#9-milestones) is met.
+**Building M1.** The harness can fetch the pinned corpus, parse tsgo's `.types` baselines into tier 1 reference records and run the tier 1 self-check. The pinned tsgo can also be run through the adapter protocol as a [reference row](adapters/tsgo/README.md), which CI does. CI also builds and tests the [Ezno adapter](adapters/ezno/README.md). A [weekly workflow](harness/README.md#weekly-workflow) runs every adapter. No results are kept or published until the [launch rule](docs/DESIGN.md#9-milestones) is met. `harness site` builds the [results pages](harness/README.md#results-pages) from run summaries; nothing publishes them.
 
 ```sh
 go build -o harness/harness ./harness/cmd/harness

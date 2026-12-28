@@ -110,7 +110,12 @@ func Pct(n, d int) string {
 	if d == 0 {
 		return "n/a"
 	}
-	return fmt.Sprintf("%.2f%%", 100*float64(n)/float64(d))
+	s := fmt.Sprintf("%.2f%%", 100*float64(n)/float64(d))
+	// Rounding must not claim what only all of them earns.
+	if n < d && s == "100.00%" {
+		return "99.99%"
+	}
+	return s
 }
 
 // SelfCheckFailures lists why a self-check summary (the reference scored

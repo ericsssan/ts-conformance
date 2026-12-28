@@ -229,47 +229,73 @@ func cmdPublishCheck(args []string) error {
 		return err
 	}
 	for _, p := range fs.Args() {
-		if err := checkSummary(p, repo, adaptersDir); err != nil {
+		if _, err := checkSummary(p, repo, adaptersDir); err != nil {
 			return fmt.Errorf("%s: %w", safetext.Quote(p), err)
 		}
 	}
 	return nil
 }
 
+// maxSummaryBytes is far above what a run writes.
+const maxSummaryBytes = 1 << 20
+
 // checkSummary decodes one summary.json strictly: it must hold exactly what
 // the harness would write for the values read from it, so that no field or
 // metric is missing, null, unknown, in another letter case or inconsistent
 // with another. Errors from reading and decoding can repeat the file's
-// bytes, so they are quoted.
-func checkSummary(path string, repo *repoFiles, adaptersDir string) error {
-	b, err := os.ReadFile(path)
+// bytes, so they are quoted. It returns the summary only if it may be
+// published.
+func checkSummary(path string, repo *repoFiles, adaptersDir string) (*RunSummary, error) {
+	b, err := readCapped(path, maxSummaryBytes)
 	if err != nil {
-		return errors.New(safetext.Quote(err.Error()))
+		return nil, errors.New(safetext.Quote(err.Error()))
 	}
 	bad := func(err error) error { return fmt.Errorf("not publishable: %w", err) }
 	badDecode := func(err error) error { return bad(errors.New(safetext.Quote(err.Error()))) }
 	if err := checkKeys(b); err != nil {
-		return badDecode(err)
+		return nil, badDecode(err)
 	}
 	var s RunSummary
 	if err := json.Unmarshal(b, &s); err != nil {
-		return badDecode(err)
+		return nil, badDecode(err)
 	}
 	written, err := json.Marshal(&s)
 	if err != nil {
-		return badDecode(err)
+		return nil, badDecode(err)
 	}
 	var got, want any
 	if err := json.Unmarshal(b, &got); err != nil {
-		return badDecode(err)
+		return nil, badDecode(err)
 	}
 	if err := json.Unmarshal(written, &want); err != nil {
-		return badDecode(err)
+		return nil, badDecode(err)
 	}
 	if d := firstDiff("summary.json", got, want); d != "" {
-		return bad(errors.New(d))
+		return nil, bad(errors.New(d))
 	}
-	return publishable(&s, repo, adaptersDir)
+	if err := publishable(&s, repo, adaptersDir); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// readCapped reads a regular file of at most max bytes.
+func readCapped(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err == nil && int64(len(b)) > max {
+		err = fmt.Errorf("%s is over %d bytes", path, max)
+	}
+	return b, err
 }
 
 // firstDiff says where got, the decoded JSON at path at, differs from want,

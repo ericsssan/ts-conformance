@@ -1,0 +1,43 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}} · ts-conformance</title>
+<link rel="stylesheet" href="{{.Root}}style.css">
+</head>
+<body>
+<nav><a href="{{.Root}}index.html">Results</a> <a href="{{.Root}}methodology.html">Methodology</a> <a href="{{.Project}}">Source</a></nav>
+<aside>
+<h2>Disclaimer</h2>
+{{range .Disclaimer}}<p>{{range .}}{{if .URL}}<a href="{{.URL}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</p>
+{{end}}</aside>
+<main>
+<h1>{{.Title}}</h1>
+<p>Reference: TypeScript {{.Tag}} (<code>{{.TSCommit}}</code>).</p>
+{{end}}
+
+{{define "foot"}}</main>
+</body>
+</html>
+{{end}}
+
+{{define "table"}}<div class="scroll">
+<table>
+<thead><tr><th>Checker</th><th>Stated scope</th><th>Version</th><th>Coverage</th><th>Exact match</th><th>Normalised match</th><th>Precision</th></tr></thead>
+<tbody>
+{{range .}}<tr>
+<th scope="row"><a href="checkers/{{.Name}}.html">{{.Name}}</a><br><small><a href="{{.ReadmeURL}}">adapter</a></small></th>
+<td class="text">{{.Checker.Scope}}</td>
+<td><code>{{.Version}}</code></td>
+{{with .Summary}}<td>{{pct .All.Covered .All.N}}<br><small>unambiguous {{pct .Unambiguous.Covered .Unambiguous.N}}</small></td>
+<td>{{pct .All.Exact .All.N}}<br><small>unambiguous {{pct .Unambiguous.Exact .Unambiguous.N}}</small></td>
+<td>{{pct .All.Normalised .All.N}}<br><small>unambiguous {{pct .Unambiguous.Normalised .Unambiguous.N}}</small></td>
+<td>{{precision .All}}<br><small>unambiguous {{precision .Unambiguous}}</small><br><small>{{.All.Declined}} declined</small></td>{{end}}
+</tr>
+{{end}}</tbody>
+</table>
+</div>
+{{end}}

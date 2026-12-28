@@ -1,0 +1,29 @@
+{{define "checker.html"}}{{template "head" .}}{{with .Row}}{{if .Reference}}<p>A reference row, not a checker.</p>
+{{end}}<dl>
+<dt>Stated scope</dt><dd>{{.Checker.Scope}}</dd>
+<dt>Version measured</dt><dd><code>{{.Version}}</code></dd>
+<dt>Repository</dt><dd>{{if .RepositoryURL}}<a href="{{.RepositoryURL}}">{{.RepositoryURL}}</a>{{else}}{{.Repository}}{{end}}</dd>
+<dt>Adapter</dt><dd><a href="{{.ReadmeURL}}">what it does and its caveats</a></dd>
+<dt>Run</dt><dd>{{.Sandbox}}, image <code>{{.Image}}</code>, parser {{.ParserVersion}}, normaliser {{.Summary.NormaliserVersion}}</dd>
+</dl>
+<h2>Metrics</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Scope</th><th>Entries</th><th>Coverage</th><th>Exact match</th><th>Normalised match</th><th>Precision</th><th>Declined</th><th>Wrong</th><th>Matches on any, unknown, never</th></tr></thead>
+<tbody>
+{{range .Scopes}}<tr><th scope="row">{{.Label}}</th>{{with .Counts}}<td>{{.N}}</td><td>{{pct .Covered .N}}</td><td>{{pct .Exact .N}}</td><td>{{pct .Normalised .N}}</td><td>{{precision .}}</td><td>{{.Declined}}</td><td>{{.Wrong}}</td><td>{{.TrivialMatches}}</td>{{end}}</tr>
+{{end}}</tbody>
+</table>
+</div>
+<h2>Tests by status</h2>
+<table>
+<thead><tr><th>Status</th><th>Tests</th></tr></thead>
+<tbody>
+{{range $status, $n := .Statuses}}<tr><th scope="row">{{$status}}</th><td>{{$n}}</td></tr>
+{{end}}<tr><th scope="row">total</th><td>{{.Tests}}</td></tr>
+</tbody>
+</table>
+<p>Placeholder answers counted as declined: {{.Placeholders}}. Adapter restarts: {{.Restarts}}.</p>
+<h2>Reproduce</h2>
+<pre><code>{{.Reproduce}}</code></pre>
+{{end}}{{template "foot" .}}{{end}}

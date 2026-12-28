@@ -53,7 +53,10 @@ type Adapter struct {
 	// Cargo.toml and Cargo.lock that Version was written for. Required
 	// when an adapter with a Cargo.toml sets Version.
 	CargoPin string
-	Dir      string
+	// Scope is what the checker says it aims to do, in one line. The site
+	// shows it next to the checker's numbers.
+	Scope string
+	Dir   string
 }
 
 var (
@@ -150,7 +153,8 @@ func Parse(src string) (*Adapter, error) {
 	}
 	a := &Adapter{}
 	strs := map[string]*string{"name": &a.Name, "repository": &a.Repository, "kind": &a.Kind, "image": &a.Image, "lib": &a.Lib,
-		"output_suffix": &a.OutputSuffix, "version": &a.Version, "cargo_pin": &a.CargoPin}
+		"output_suffix": &a.OutputSuffix, "version": &a.Version, "cargo_pin": &a.CargoPin,
+		"scope": &a.Scope}
 	arrs := map[string]*[]string{"run": &a.Run, "maintainers": &a.Maintainers, "placeholders": &a.Placeholders, "env": &a.Env}
 	for k, v := range kv {
 		if p, ok := strs[k]; ok && v.Kind == minitoml.String {

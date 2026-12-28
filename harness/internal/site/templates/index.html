@@ -1,0 +1,11 @@
+{{define "index.html"}}{{template "head" .}}<p>For each expression in TypeScript's test corpus: does the checker give it the same type TypeScript displays? A score is not a judgment of a checker's overall quality, and checkers have different aims. See the <a href="methodology.html">methodology and limitations</a>.</p>
+{{if .References}}<h2>Reference rows</h2>
+<p>These are not checkers. They validate the harness.</p>
+{{template "table" .References}}{{end}}{{if .Rows}}<h2>Checkers</h2>
+<p>In alphabetical order.</p>
+{{template "table" .Rows}}{{end}}<h2>Reproduce</h2>
+{{range .References}}<h3>{{.Name}}</h3>
+<pre><code>{{.Reproduce}}</code></pre>
+{{end}}{{range .Rows}}<h3>{{.Name}}</h3>
+<pre><code>{{.Reproduce}}</code></pre>
+{{end}}{{template "foot" .}}{{end}}

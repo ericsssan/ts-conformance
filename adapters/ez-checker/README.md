@@ -16,12 +16,12 @@ ez-checker types --json --root <dir> [--no-strict] [--target <es>] -- <files>
 
 ## Build
 
-`adapters/ez-checker/build.sh docker <work>` builds the adapter and downloads the pinned ez-checker release, which CI's weekly workflow measures. It writes `<work>/adapter` for `--build` and `<work>/checker-version`. By hand, for another version:
+`adapters/ez-checker/build.sh docker <work>` builds the adapter and downloads the pinned ez-checker release, which CI's weekly workflow measures. It writes `<work>/adapter` for `--build` and `<work>/checker-version`. By hand (`adapter.toml` pins the version, so to measure another one, change `version` there):
 
 ```
 go build -o <build>/bin/ez-checker-adapter ./adapters/ez-checker      # GOOS=linux CGO_ENABLED=0 for the container
 zig build cli -Doptimize=ReleaseFast --prefix <build>                 # in ez-checker; -Dtarget=<arch>-linux-musl for the container
-harness run --adapter ez-checker --build <build> --checker-version <tag or commit> --out <dir>
+harness run --adapter ez-checker --build <build> --out <dir>
 ```
 
 A published release archive (`ez-checker-<tag>-linux-<arch>.tar.gz`, checked against the release's `SHA256SUMS`) also provides `<build>/bin/ez-checker`.

@@ -9,6 +9,8 @@
 //	harness run --adapter NAME --out DIR  run an adapter, score it, self-check
 //	harness publish-check SUMMARY.json... fail unless the results may be published
 //	                                      (--lock, --config, --adapters: the checkout they must match)
+//	harness site --commit C --out DIR SUMMARY.json...
+//	                                      build the results pages from publishable summaries
 package main
 
 import (
@@ -53,6 +55,8 @@ func main() {
 		err = cmdRun(args)
 	case "publish-check":
 		err = cmdPublishCheck(args)
+	case "site":
+		err = cmdSite(args)
 	default:
 		usage()
 	}
@@ -63,7 +67,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: harness fetch|reference|selfcheck|archive|verify|run|publish-check [--lock corpus.lock] [--config harness.toml] [--out DIR] [--filter GLOB] [--inputs F --answers F]")
+	fmt.Fprintln(os.Stderr, "usage: harness fetch|reference|selfcheck|archive|verify|run|publish-check|site [--lock corpus.lock] [--config harness.toml] [--out DIR] [--filter GLOB] [--inputs F --answers F]")
 	os.Exit(2)
 }
 
@@ -285,7 +289,13 @@ func discard(dir string) (err error) {
 }
 
 func emptyDir(dir string) error {
-	if ents, err := os.ReadDir(dir); err == nil && len(ents) > 0 {
+	ents, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case len(ents) > 0:
 		return fmt.Errorf("%s is not empty", dir)
 	}
 	return nil

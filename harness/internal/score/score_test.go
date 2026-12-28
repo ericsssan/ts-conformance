@@ -49,6 +49,9 @@ func TestPrecisionNA(t *testing.T) {
 	if Pct(1, 0) != "n/a" || Pct(1, 4) != "25.00%" {
 		t.Error("Pct")
 	}
+	if Pct(999999, 1000000) != "99.99%" || Pct(1000000, 1000000) != "100.00%" {
+		t.Error("Pct rounds to 100% without every entry")
+	}
 }
 
 func selfScore(recs []reference.Record) Summary {
