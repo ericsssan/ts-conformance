@@ -55,6 +55,22 @@ func TestSite(t *testing.T) {
 	}
 }
 
+func TestSiteOutputDir(t *testing.T) {
+	dir := t.TempDir()
+	sep := string(filepath.Separator)
+	out := dir + sep + "." + sep
+	got, err := siteOutputDir(out)
+	if err != nil || got != dir {
+		t.Errorf("siteOutputDir(%q) = %q, %v, want %q, nil", out, got, err, dir)
+	}
+
+	writeFile(t, filepath.Join(dir, "keep.txt"), "keep")
+	got, err = siteOutputDir(out)
+	if want := dir + " is not empty"; got != "" || err == nil || err.Error() != want {
+		t.Errorf("siteOutputDir(%q) = %q, %v, want empty path and error %q", out, got, err, want)
+	}
+}
+
 // One summary publish-check refuses stops the whole site.
 func TestSiteRefusesUnpublishable(t *testing.T) {
 	dir, out, args, good := siteRepo(t)

@@ -205,11 +205,11 @@ This applies equally to ez-checker's adapter.
 
 ### 3.4 Fairness rules for adapters
 
-- Every adapter gets the same inputs, the same options, the same limits, the same ref policy and the same scoring (exceptions only at a checker's own maintainers' request, 3.1).
+- Every adapter is scored on the same pinned tests under the same reference and scoring rules (exceptions only at a checker's own maintainers' request, 3.1). Protocol adapters receive the files and options per test, with per-test limits. Baselines adapters receive the test tree and run under corpus-wide harness limits, with per-test limits set by the runner's flags.
 - Adapters may only translate. They may not rewrite a checker's type output toward tsgo's beyond what the shared normaliser (4.2) does for everyone. A printer that maps a checker's internal representation to TypeScript syntax is allowed when the checker has no printer of its own; its rules are listed in the adapter README.
 - Third-party checkers are included without inviting their maintainers first. Maintainers are welcome to review or write their adapter at any time, and are listed in `adapter.toml` when they do. Maintainers and users can criticise, correct or ask for changes through an issue or pull request, and maintainers can ask for their checker to be removed.
-- A checker that pins a different TypeScript version than ts-conformance is still scored against ts-conformance's pin; the site shows both versions next to the result.
-- A result is not published until the checker version it measured (release tag or commit) is recorded with it: `checker_version` in the run summary, from `version` in `adapter.toml` where the adapter's source pins the checker, else given to the run by whatever built it. It is shown with the result.
+- A checker that follows a different TypeScript version than ts-conformance is still scored against ts-conformance's pin. The site shows the corpus pin and the checker version measured.
+- Publication requires the measured checker's release tag or commit in the run summary's `checker_version`. The harness uses `version` in `adapter.toml` for a pinned checker, `corpus.lock` for the tsgo reference row, or the version supplied by the build for an unpinned checker. The site shows the measured version with the result.
 
 ## 4. Metrics
 

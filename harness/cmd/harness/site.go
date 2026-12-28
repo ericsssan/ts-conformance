@@ -98,7 +98,8 @@ func cmdSite(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := emptyDir(out); err != nil {
+	out, err = siteOutputDir(out)
+	if err != nil {
 		return err
 	}
 	for name, data := range pages {
@@ -114,6 +115,15 @@ func cmdSite(args []string) error {
 		return fmt.Errorf("site: written, but with no result for %s", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// siteOutputDir checks the destination and returns the path to use for page writes.
+func siteOutputDir(dir string) (string, error) {
+	dir = filepath.Clean(dir)
+	if err := emptyDir(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 // readResults reads dir/<name>/summary.json for every adapter. The files come

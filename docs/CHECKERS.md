@@ -102,7 +102,7 @@ tsgo itself runs through the adapter protocol (as the tier 2 dumper, on the file
 - **What it is.** A function-by-function Rust port of the Go compiler, with a stated goal of 100% conformance. Created October 2026, active, Apache-2.0. Pins a TypeScript commit per release (`75280642`, `v7.1-rc`, at the time of writing).
 - **Per-expression types.** Its own test runner (`tsrs-test run --baselines types,...`) writes `.types` baselines in the upstream format. Its compatibility page reports that its run matches all 12,998 `.types` baselines at its beta pin.
 - **Adapter route.** Run `tsrs-test` on the pinned corpus and parse the output with the same parser used for the reference. A span-level adapter is possible later.
-- **Fair comparisons.** All metrics. When tsrs pins a different TypeScript commit than ts-conformance, the site shows both pins, since some mismatches will be version skew and not port bugs.
+- **Fair comparisons.** All metrics. The site shows the ts-conformance corpus pin and the tsrs release measured. If that release follows a different TypeScript version, some mismatches can come from version skew.
 
 ### Not included
 
