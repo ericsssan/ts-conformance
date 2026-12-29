@@ -337,6 +337,13 @@ Three rows are scored like checkers but shown apart from them:
 - By test directory under `conformance/` (it is organised by language feature: `types/union`, `controlFlow`, `jsdoc`, ...).
 - Mismatch tables grouped by `(reference category, checker category)` with an example per row, so systematic differences are visible.
 
+In `summary.json`, `summary.by_language` partitions `summary.all` by the
+filename in each reference baseline section. A mixed-file test contributes
+each scored entry to the bucket for its own file, including declined and
+unanchored entries. Suffixes are case-insensitive. `.d.ts` takes precedence
+over `.ts`, while `.d.mts` and `.d.cts` use `mts` and `cts` respectively.
+Entries with any other suffix or no suffix go in `other`.
+
 ## 5. Producing results
 
 ### 5.1 Repository layout

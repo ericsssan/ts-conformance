@@ -4,6 +4,8 @@ package score
 import (
 	"encoding/json"
 	"fmt"
+	"path"
+	"strings"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 )
@@ -49,8 +51,45 @@ type Summary struct {
 	// Without ambiguous_split, ambiguous_anchor and unanchored entries.
 	Unambiguous Counts `json:"unambiguous"`
 	// Without entries from tests that have an error baseline.
-	NoErrorTests      Counts `json:"no_error_tests"`
-	NormaliserVersion string `json:"normaliser_version"`
+	NoErrorTests Counts `json:"no_error_tests"`
+	// ByLanguage partitions All. Older runs and the reference self-check omit it.
+	ByLanguage        *LanguageCounts `json:"by_language,omitempty"`
+	NormaliserVersion string          `json:"normaliser_version"`
+}
+
+// LanguageCounts groups entries by the suffix of their reference filename.
+type LanguageCounts struct {
+	TS    Counts `json:"ts"`
+	TSX   Counts `json:"tsx"`
+	DTS   Counts `json:"d.ts"`
+	JS    Counts `json:"js"`
+	JSX   Counts `json:"jsx"`
+	MTS   Counts `json:"mts"`
+	CTS   Counts `json:"cts"`
+	Other Counts `json:"other"`
+}
+
+func (c *LanguageCounts) forFile(file string) *Counts {
+	file = strings.ToLower(file)
+	switch path.Ext(file) {
+	case ".ts":
+		if strings.HasSuffix(file, ".d.ts") {
+			return &c.DTS
+		}
+		return &c.TS
+	case ".tsx":
+		return &c.TSX
+	case ".js":
+		return &c.JS
+	case ".jsx":
+		return &c.JSX
+	case ".mts":
+		return &c.MTS
+	case ".cts":
+		return &c.CTS
+	default:
+		return &c.Other
+	}
 }
 
 // Normaliser maps a type string to its normal form.
@@ -97,6 +136,9 @@ func (s *Scorer) Add(ref *reference.Record, answer *string) {
 		}
 	}
 	add(&s.S.All)
+	if s.S.ByLanguage != nil {
+		add(s.S.ByLanguage.forFile(ref.File))
+	}
 	if !ref.Has(reference.FlagAmbiguousSplit) && !ref.Has(reference.FlagAmbiguousAnchor) && !ref.Has(reference.FlagUnanchored) {
 		add(&s.S.Unambiguous)
 	}

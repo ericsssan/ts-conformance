@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `summary.json` includes outcome counts by source language in `summary.by_language`. When present, `publish-check` verifies that the buckets sum to `summary.all`. Historical summaries may omit the breakdown and are still subject to the existing publish checks (#4).
 - `harness run` normalizes `--out` before validating it and uses the resolved directory for writes. It now takes the same exclusive output claim as `reference` and `selfcheck --out`. All three name an existing `.harness-claim` when refusing the directory, ignore the regular macOS companion file `._.harness-claim` when checking for emptiness, and verify claim ownership before removing it. An interruption can leave the claim behind (#46).
 - The harness rejects adapter replies with more results than sent queries during decoding and rejects repeated `results` fields. It caps logged per-test error detail at 512 bytes before quoting. The tsgo protocol self-check still allows six unanswered reference entries after subtracting unanchored entries. Entries the harness never sends, such as those in tests skipped for an invalid path, can count toward that allowance (#38).
 - The `weekly` workflow gains a `site` job, which builds the results pages from the checker jobs' summaries and uploads them as an artifact, and `harness site --results` for it, which keeps a row for a checker with no result. Both this job and the summary uploads run only when the repository variable `PUBLISH_SITE` is `true` (#3).
