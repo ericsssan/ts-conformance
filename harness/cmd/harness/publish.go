@@ -175,6 +175,9 @@ func publishable(s *RunSummary, repo *repoFiles, adaptersDir string) error {
 	if by := s.Summary.ByLanguage; by != nil {
 		refuse(!languagePartition(by, all), "by_language does not partition all")
 	}
+	if by := s.Summary.BySuite; by != nil {
+		refuse(!suitePartition(by, l.Suites, all), "by_suite does not partition all across the pinned suites")
+	}
 	// The self-check of a run fails without entries of both.
 	refuse(all.N <= 0 || s.Summary.Unambiguous.N <= 0, "no entries scored")
 	// A placeholder answer is scored as declined.
@@ -218,8 +221,30 @@ func countsDifference(all, c score.Counts) score.Counts {
 }
 
 func languagePartition(by *score.LanguageCounts, all score.Counts) bool {
-	left := all
-	for _, c := range []score.Counts{by.TS, by.TSX, by.DTS, by.JS, by.JSX, by.MTS, by.CTS, by.Other} {
+	return countsPartition(all, by.TS, by.TSX, by.DTS, by.JS, by.JSX, by.MTS, by.CTS, by.Other)
+}
+
+func suitePartition(by map[string]score.Counts, suites []string, all score.Counts) bool {
+	pinned := make(map[string]struct{}, len(suites))
+	for _, suite := range suites {
+		pinned[suite] = struct{}{}
+	}
+	if len(by) != len(pinned) {
+		return false
+	}
+	buckets := make([]score.Counts, 0, len(pinned))
+	for suite := range pinned {
+		bucket, ok := by[suite]
+		if !ok {
+			return false
+		}
+		buckets = append(buckets, bucket)
+	}
+	return countsPartition(all, buckets...)
+}
+
+func countsPartition(left score.Counts, buckets ...score.Counts) bool {
+	for _, c := range buckets {
 		// Subtract only possible counts so no intermediate difference can overflow.
 		if !possible(left) || !possible(c) {
 			return false
@@ -270,7 +295,7 @@ func checkSummary(path string, repo *repoFiles, adaptersDir string) (*RunSummary
 // checkSummaryBytes decodes one summary.json strictly: it must hold exactly what
 // the harness would write for the values read from it, so that no field or
 // metric is missing, null, unknown, in another letter case or inconsistent
-// with another. The optional by_language breakdown may be absent in older
+// with another. The optional breakdowns may be absent in older
 // summaries. Errors from reading and decoding can repeat the file's
 // bytes, so they are quoted. It returns the summary only if it may be
 // published.

@@ -165,15 +165,16 @@ func has(flags []string, f string) bool {
 // then queries), asks the answerer and scores the answers. The self-check
 // scorer sees the same stream.
 type runSink struct {
-	self    *selfScorer
-	ans     answerer
-	ad      *adapter.Adapter
-	sc      *score.Scorer
-	sum     *RunSummary
-	pending []reference.Record
-	input   *reference.TestInput
-	logged  int
-	abort   error
+	self         *selfScorer
+	ans          answerer
+	ad           *adapter.Adapter
+	sc           *score.Scorer
+	sum          *RunSummary
+	pending      []reference.Record
+	pendingSuite string
+	input        *reference.TestInput
+	logged       int
+	abort        error
 	// noTestLog logs no test name and no checker stderr.
 	noTestLog bool
 	// sample, when over 1, sends and scores only the tests sampled picks.
@@ -199,11 +200,14 @@ func (s *runSink) Put(name string, data []byte) error {
 	switch {
 	case strings.HasPrefix(name, "types/"):
 		s.flush(score.StatusCrash, "no test case")
+		// The reference names every answers file types/<suite>/<variant>.jsonl,
+		// including baselines with no TestInput.
+		suite, _, _ := strings.Cut(strings.TrimPrefix(name, "types/"), "/")
 		recs, err := readJSONL[reference.Record](data)
 		if err != nil {
 			return fmt.Errorf("%s: %v", name, err)
 		}
-		s.pending = recs
+		s.pending, s.pendingSuite = recs, suite
 	case strings.HasPrefix(name, "tests/"):
 		var in reference.TestInput
 		if err := json.Unmarshal(data, &in); err != nil {
@@ -236,25 +240,26 @@ func readJSONL[T any](data []byte) ([]T, error) {
 // flush scores pending records that got no answers (a baseline without a
 // test case), counting the test under status.
 func (s *runSink) flush(status, detail string) {
-	if s.pending == nil {
+	recs, suite := s.pending, s.pendingSuite
+	if recs == nil {
 		return
 	}
+	s.pending, s.input, s.pendingSuite = nil, nil, ""
 	// Without a test case there is no name to sample by.
 	if s.sample > 1 {
-		s.pending, s.input = nil, nil
 		return
 	}
 	s.sum.Tests++
 	s.sum.Statuses[status]++
-	for i := range s.pending {
-		s.sc.Add(&s.pending[i], nil)
+	for i := range recs {
+		s.sc.AddInSuite(&recs[i], nil, suite)
 	}
-	s.pending, s.input = nil, nil
 }
 
 func (s *runSink) run(qs []reference.Query) error {
 	in, recs := s.input, s.pending
-	s.pending, s.input = nil, nil
+	refSuite := s.pendingSuite
+	s.pending, s.input, s.pendingSuite = nil, nil, ""
 	if in == nil {
 		return errors.New("queries without a test input")
 	}
@@ -306,7 +311,7 @@ func (s *runSink) run(qs []reference.Query) error {
 				t = nil
 			}
 		}
-		s.sc.Add(&recs[i], t)
+		s.sc.AddInSuite(&recs[i], t, refSuite)
 	}
 	return nil
 }
@@ -528,6 +533,10 @@ func cmdRun(args []string) (runErr error) {
 	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum, sample: sample, noTestLog: noTestLog,
 		sc: score.New(normalise.Normalise, normalise.Version)}
 	sink.sc.S.ByLanguage = &score.LanguageCounts{}
+	sink.sc.S.BySuite = make(map[string]score.Counts, len(l.Suites))
+	for _, suite := range l.Suites {
+		sink.sc.S.BySuite[suite] = score.Counts{}
+	}
 	if sink.arch, err = newPinArchives(l, co, "", ""); err != nil {
 		return err
 	}
