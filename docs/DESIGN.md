@@ -344,6 +344,13 @@ unanchored entries. Suffixes are case-insensitive. `.d.ts` takes precedence
 over `.ts`, while `.d.mts` and `.d.cts` use `mts` and `cts` respectively.
 Entries with any other suffix or no suffix go in `other`.
 
+`summary.by_suite` partitions `summary.all` by pinned reference suite
+(`compiler` and `conformance` on the current pin), including declined entries.
+Checker pages show the same metrics by suite as by language. Coverage and
+match rates use all entries in that suite, including declines. Precision uses
+covered entries. For historical summaries without `summary.by_suite`, the
+page says the reference suite breakdown was not recorded.
+
 ## 5. Producing results
 
 ### 5.1 Repository layout
@@ -409,7 +416,7 @@ The same limits apply locally where the machine supports them (3.2), with at mos
 
 ## 6. Results site
 
-A static site on GitHub Pages, built from the `data` branch by `harness site` (`harness/internal/site`). So far it builds the overview, checker and methodology pages from run summaries, without history, breakdowns, test pages, the release date of a version or a publish step. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
+A static site on GitHub Pages, built from the `data` branch by `harness site` (`harness/internal/site`). So far it builds the overview, checker and methodology pages from run summaries, with source language and reference suite breakdowns on checker pages. History, the other breakdowns, test pages, release dates and publishing are outside the current site scope. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
 
 Everything that comes from a checker or an adapter is escaped before it reaches HTML: type strings, `reason` text, test status text, and adapter README content. Type strings routinely contain `<`, `>`, `&` and quotes, and an unescaped one would be stored XSS on the Pages domain. Adapter READMEs are rendered as Markdown with raw HTML disabled. Links taken from results (run URLs, repository and commit links, links inside adapter READMEs) are emitted only if they parse as `https:` URLs; anything else is shown as text.
 
@@ -426,7 +433,7 @@ Every page, and the notes of every weekly release, starts with the [Disclaimer s
 Pages:
 
 - **Overview.** One row per checker, sorted alphabetically (not by score): coverage, exact, normalised, precision with declined count, the checker's own stated scope in one line, checker version and the release date of that version (or the commit date when tracked at HEAD), and a link to its adapter README. Reference rows (tsgo self-check, tsc 6, constant `any`) in a separate table above.
-- **Checker page.** History chart of the three metrics with pin changes marked; test status counts; breakdowns (M4); top mismatch groups with examples; the normaliser rules and how many entries each one affected for this checker.
+- **Checker page.** The page shows source language and reference suite breakdowns from run summaries. The full scope includes a history chart of the three metrics with pin changes marked, test status counts, breakdowns (M4), top mismatch groups with examples, and the normaliser rules and how many entries each one affected for this checker.
 - **Test page.** For one test: the source, the tsgo type of each entry, and each checker's answer. Linked from every mismatch example.
 - **Methodology.** This document's sections 2 to 4 in plain language, the limitations below, and the disclosure.
 

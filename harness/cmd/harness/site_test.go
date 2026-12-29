@@ -35,8 +35,8 @@ func TestSite(t *testing.T) {
 	dir, out, args, good := siteRepo(t)
 	p := filepath.Join(dir, "summary.json")
 	js := marshal(t, good)
-	if strings.Contains(js, `"by_language"`) {
-		t.Fatal("historical fixture has a language breakdown")
+	if strings.Contains(js, `"by_language"`) || strings.Contains(js, `"by_suite"`) {
+		t.Fatal("historical fixture has a breakdown")
 	}
 	writeFile(t, p, js)
 	if err := cmdSite(append(args, p)); err != nil {
@@ -48,13 +48,19 @@ func TestSite(t *testing.T) {
 			t.Fatal(err)
 		}
 		if f == "checkers/x.html" {
-			for _, want := range []string{"&lt;b&gt;made up&lt;/b&gt;", "v1.2.3", "The source language breakdown was not recorded for this run."} {
+			for _, want := range []string{
+				"&lt;b&gt;made up&lt;/b&gt;", "v1.2.3",
+				"The source language breakdown was not recorded for this run.",
+				"The reference suite breakdown was not recorded for this run.",
+			} {
 				if !strings.Contains(string(b), want) {
 					t.Errorf("no %q", want)
 				}
 			}
-			if strings.Contains(string(b), "<th>Language</th>") {
-				t.Error("historical summary has a language table")
+			for _, bad := range []string{"<th>Language</th>", "<th>Suite</th>"} {
+				if strings.Contains(string(b), bad) {
+					t.Errorf("historical summary has %q", bad)
+				}
 			}
 		}
 	}
@@ -99,10 +105,59 @@ func TestSiteLanguageBreakdown(t *testing.T) {
 			t.Errorf("no empty row for %s", language)
 		}
 	}
-	for _, bad := range []string{"<b>made up</b>", "breakdown was not recorded"} {
+	for _, bad := range []string{"<b>made up</b>", "The source language breakdown was not recorded"} {
 		if strings.Contains(page, bad) {
 			t.Errorf("has %q", bad)
 		}
+	}
+}
+
+func TestSiteSuiteBreakdown(t *testing.T) {
+	compiler := score.Counts{N: 4, Covered: 3, Exact: 1, Normalised: 2, TrivialMatches: 1}
+	for _, tc := range []struct {
+		name        string
+		conformance score.Counts
+		all         score.Counts
+		want        string
+	}{
+		{"with answers", score.Counts{N: 2, Covered: 1, Exact: 1, Normalised: 1},
+			score.Counts{N: 6, Covered: 4, Exact: 2, Normalised: 3, TrivialMatches: 1},
+			`<td>2</td><td>50.00%</td><td>50.00%</td><td>50.00%</td><td>100.00%</td><td>1</td><td>0</td><td>0</td>`},
+		{"all declined", score.Counts{N: 1}, score.Counts{N: 5, Covered: 3, Exact: 1, Normalised: 2, TrivialMatches: 1},
+			`<td>1</td><td>0.00%</td><td>0.00%</td><td>0.00%</td><td>n/a</td><td>1</td><td>0</td><td>0</td>`},
+		{"empty", score.Counts{}, compiler,
+			`<td>0</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>0</td><td>0</td><td>0</td>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, out, args, good := siteRepo(t)
+			good.Summary.All, good.Summary.Unambiguous, good.Summary.NoErrorTests = tc.all, tc.all, tc.all
+			good.Summary.BySuite = map[string]score.Counts{"compiler": compiler, "conformance": tc.conformance}
+			p := filepath.Join(dir, "summary.json")
+			writeFile(t, p, marshal(t, good))
+			if err := cmdSite(append(args, p)); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(filepath.Join(out, "checkers/x.html"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := string(b)
+			for _, want := range []string{
+				"&lt;b&gt;made up&lt;/b&gt;",
+				"<th>Suite</th><th>Entries</th><th>Coverage</th><th>Exact match</th><th>Normalised match</th><th>Precision</th><th>Declined</th><th>Wrong</th><th>Matches on any, unknown, never</th>",
+				`<th scope="row">compiler</th><td>4</td><td>75.00%</td><td>25.00%</td><td>50.00%</td><td>66.67%</td><td>1</td><td>1</td><td>1</td></tr>` + "\n" +
+					`<tr><th scope="row">conformance</th>` + tc.want,
+			} {
+				if !strings.Contains(page, want) {
+					t.Errorf("no %q", want)
+				}
+			}
+			for _, bad := range []string{"<b>made up</b>", "The reference suite breakdown was not recorded"} {
+				if strings.Contains(page, bad) {
+					t.Errorf("has %q", bad)
+				}
+			}
+		})
 	}
 }
 
