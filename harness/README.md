@@ -15,11 +15,12 @@ harness selfcheck [--out DIR] [--filter GLOB]
 harness archive --out DIR
 harness archive --check
 harness verify [--inputs FILE] [--answers FILE]
-harness run --adapter NAME --out DIR [--build DIR] [--sandbox container|local] [--runtime docker|podman] [--image IMG [--unpinned-image]] [--baselines DIR] [--checker-version V] [--filter GLOB] [--sample N] [--no-test-log] [--entries]
+harness run --adapter NAME --out DIR [--build DIR] [--sandbox container|local] [--runtime docker|podman] [--image IMG [--unpinned-image]] [--baselines DIR] [--checker-version V] [--filter GLOB] [--sample N] [--no-test-log] [--entries] [--normaliser-impact]
 harness run-diff OLD_DIR NEW_DIR
 ```
 
 Corpus commands first load and validate `corpus.lock` and `harness.toml` (`--lock`, `--config` to point elsewhere). `run-diff` reads the two run directories directly.
+When scoring, the normaliser treats semicolons and commas as equal separators between object type members.
 
 `reference`, `selfcheck --out` and `run` clean the output path before checking it and resolve symlinks before writing. The directory must be absent or empty. The macOS companion file `._.harness-claim` is ignored when checking for emptiness. Each command holds `DIR/.harness-claim` while writing and removes its own claim on normal exit. An existing claim is reported by name. A signal can leave a claim behind. Remove a leftover claim only after confirming no harness run is using the directory.
 
