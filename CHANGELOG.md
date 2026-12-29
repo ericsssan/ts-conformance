@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `harness run --entries` and `harness run-diff OLD_DIR NEW_DIR` for local comparisons of two versions of the same checker. The comparison validates the corpus and scored entry set before reporting outcome transitions and changed IDs (#4).
 - Checker pages show coverage, match rates, precision and outcome counts by pinned reference suite. Coverage and match rates include declined entries in each suite's denominator. Pages for historical runs say when the breakdown was not recorded (#4).
 - `summary.json` includes outcome counts by pinned reference suite in `summary.by_suite`, including declined entries. When present, `publish-check` requires one bucket per pinned suite and verifies that the buckets sum to `summary.all`. Historical summaries may omit the breakdown (#4).
 - Checker pages show coverage, match rates, precision and outcome counts by source language, including `other`. Pages for historical runs say when the breakdown was not recorded (#4).

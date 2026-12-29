@@ -53,6 +53,8 @@ func main() {
 		err = cmdVerify(args)
 	case "run":
 		err = cmdRun(args)
+	case "run-diff":
+		err = cmdRunDiff(args, os.Stdout)
 	case "publish-check":
 		err = cmdPublishCheck(args)
 	case "site":
@@ -68,6 +70,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: harness fetch|reference|selfcheck|archive|verify|run|publish-check|site [--lock corpus.lock] [--config harness.toml] [--out DIR] [--filter GLOB] [--inputs F --answers F]")
+	fmt.Fprintln(os.Stderr, "       harness run-diff OLD_DIR NEW_DIR")
 	os.Exit(2)
 }
 
