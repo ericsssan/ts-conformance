@@ -41,7 +41,33 @@ func Normalise(s string) string {
 
 // Parse returns the normal form and whether the full grammar applied (false
 // means only whitespace was normalised).
-func Parse(s string) (out string, ok bool) {
+func Parse(s string) (string, bool) {
+	return parseThrough(s, Separators)
+}
+
+// Rule names a stage in the cumulative normalisation used for attribution.
+type Rule int
+
+const (
+	Whitespace Rule = iota
+	MemberOrder
+	Separators
+)
+
+// MatchRule returns the first stage at which a normalised-only pair agrees.
+// The caller must have already checked that full normalisation matches.
+func MatchRule(left, right string) Rule {
+	for _, rule := range [...]Rule{Whitespace, MemberOrder} {
+		l, _ := parseThrough(left, rule)
+		r, _ := parseThrough(right, rule)
+		if l == r {
+			return rule
+		}
+	}
+	return Separators
+}
+
+func parseThrough(s string, rule Rule) (out string, ok bool) {
 	toks, err := tokenise(s)
 	if err {
 		return strings.Join(strings.Fields(s), " "), false
@@ -57,7 +83,7 @@ func Parse(s string) (out string, ok bool) {
 			out, ok = joinRaw(toks), false
 		}
 	}()
-	p := &parser{toks: toks}
+	p := &parser{toks: toks, rule: rule}
 	n := p.typ()
 	if p.pos != len(p.toks) {
 		p.fail()
@@ -260,6 +286,7 @@ type node struct {
 type parser struct {
 	toks []token
 	pos  int
+	rule Rule
 }
 
 func (p *parser) fail() { panic(parseError{}) }
@@ -320,10 +347,13 @@ func (p *parser) typ() node {
 }
 
 func (p *parser) union() node {
-	p.eat("|")
+	leading := p.eat("|")
 	members := []node{p.intersection()}
 	for p.eat("|") {
 		members = append(members, p.intersection())
+	}
+	if p.rule < MemberOrder {
+		return node{s: orderedText(members, "|", leading)}
 	}
 	if len(members) == 1 {
 		return members[0]
@@ -338,10 +368,13 @@ func (p *parser) union() node {
 }
 
 func (p *parser) intersection() node {
-	p.eat("&")
+	leading := p.eat("&")
 	members := []node{p.operator()}
 	for p.eat("&") {
 		members = append(members, p.operator())
+	}
+	if p.rule < MemberOrder {
+		return node{s: orderedText(members, "&", leading)}
 	}
 	if len(members) == 1 {
 		return members[0]
@@ -379,6 +412,17 @@ func (p *parser) intersection() node {
 
 func sortNodes(ns []node) {
 	sort.SliceStable(ns, func(i, j int) bool { return ns[i].s < ns[j].s })
+}
+
+func orderedText(ns []node, operator string, leading bool) string {
+	if len(ns) == 1 && !leading {
+		return ns[0].s
+	}
+	s := joinNodes(ns, " "+operator+" ")
+	if leading {
+		s = operator + " " + s
+	}
+	return s
 }
 
 func joinNodes(ns []node, sep string) string {
@@ -542,7 +586,7 @@ func (p *parser) template(t *token) string {
 	for i, l := range t.lits {
 		b.WriteString(l)
 		if i < len(t.subs) {
-			sub := &parser{toks: t.subs[i]}
+			sub := &parser{toks: t.subs[i], rule: p.rule}
 			n := sub.typ()
 			if sub.pos != len(sub.toks) {
 				p.fail()
@@ -650,14 +694,16 @@ func (p *parser) typeParamsOpt() string {
 func (p *parser) params() string {
 	p.expect("(")
 	var ps []string
+	var trailing bool
 	for !p.is(0, ")") {
 		ps = append(ps, p.param())
-		if !p.eat(",") {
+		trailing = p.eat(",")
+		if !trailing {
 			break
 		}
 	}
 	p.expect(")")
-	return "(" + strings.Join(ps, ", ") + ")"
+	return "(" + p.commaList(ps, trailing) + ")"
 }
 
 func (p *parser) param() string {
@@ -709,6 +755,7 @@ func (p *parser) returnType() string {
 func (p *parser) tuple() node {
 	p.expect("[")
 	var els []string
+	var trailing bool
 	for !p.is(0, "]") {
 		s := ""
 		if p.eat("...") {
@@ -727,16 +774,36 @@ func (p *parser) tuple() node {
 			s += "?"
 		}
 		els = append(els, s)
-		if !p.eat(",") {
+		trailing = p.eat(",")
+		if !trailing {
 			break
 		}
 	}
 	p.expect("]")
-	return node{s: "[" + strings.Join(els, ", ") + "]"}
+	return node{s: "[" + p.commaList(els, trailing) + "]"}
+}
+
+func (p *parser) commaList(parts []string, trailing bool) string {
+	s := strings.Join(parts, ", ")
+	if trailing && p.rule < Separators {
+		s += ","
+	}
+	return s
 }
 
 func isSep(t *token) bool {
 	return t != nil && t.k == kPunct && (t.text == ";" || t.text == ",")
+}
+
+func (p *parser) memberSeparator() (text string, present bool) {
+	sep := ""
+	if isSep(p.peek(0)) {
+		sep = p.next().text
+	}
+	if p.rule >= Separators {
+		return ";", sep != ""
+	}
+	return sep, sep != ""
 }
 
 func (p *parser) object() node {
@@ -749,14 +816,14 @@ func (p *parser) object() node {
 	for !p.is(0, "}") {
 		m, name, call := p.member()
 		callable = callable || call
-		members = append(members, m)
+		sep, present := p.memberSeparator()
+		members = append(members, m+sep)
 		if name != "" {
 			names = append(names, name)
 		}
-		if !isSep(p.peek(0)) {
+		if !present {
 			break
 		}
-		p.pos++
 	}
 	p.expect("}")
 	if len(members) == 0 {
@@ -766,7 +833,7 @@ func (p *parser) object() node {
 	if callable {
 		sh = sCallable
 	}
-	return node{s: "{ " + strings.Join(members, "; ") + "; }", shape: sh, names: names}
+	return node{s: "{ " + strings.Join(members, " ") + " }", shape: sh, names: names}
 }
 
 // mapped parses `{ [K in C as N]: T }` after the `{` if it is one.
@@ -801,11 +868,9 @@ func (p *parser) mapped() (node, bool) {
 	if p.eat(":") {
 		s += ": " + p.typ().s
 	}
-	if isSep(p.peek(0)) {
-		p.pos++
-	}
+	sep, _ := p.memberSeparator()
 	p.expect("}")
-	return node{s: s + "; }"}, true
+	return node{s: s + sep + " }"}, true
 }
 
 // member parses one object type member. name is the member's name (empty

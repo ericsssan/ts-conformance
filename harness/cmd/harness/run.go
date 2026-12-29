@@ -380,7 +380,7 @@ func sandboxFor(mode, runtime, image string, unpinned bool, ad *adapter.Adapter,
 
 func cmdRun(args []string) (runErr error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	var unpinned, noTestLog, entries bool
+	var unpinned, noTestLog, entries, normaliserImpact bool
 	var sample int
 	var lockPath, configPath, out, filter, name, adaptersDir, buildDir, sandbox, runtime, image, baselines, version string
 	fs.StringVar(&lockPath, "lock", "corpus.lock", "path to corpus.lock")
@@ -389,6 +389,7 @@ func cmdRun(args []string) (runErr error) {
 	fs.StringVar(&filter, "filter", "", "only baselines whose file name matches this glob (debugging; partial)")
 	fs.IntVar(&sample, "sample", 1, "send and score only about one test in N, the same ones every run; the result is partial and not publishable")
 	fs.BoolVar(&entries, "entries", false, "write per-entry outcomes for local run-diff")
+	fs.BoolVar(&normaliserImpact, "normaliser-impact", false, "record which rules turned mismatches into matches in summary.json")
 	fs.StringVar(&name, "adapter", "", "adapter name (adapters/<name>/adapter.toml)")
 	fs.StringVar(&adaptersDir, "adapters", "adapters", "adapters directory")
 	fs.StringVar(&buildDir, "build", "", "the adapter's build directory (holds what run names under {build})")
@@ -551,6 +552,9 @@ func cmdRun(args []string) (runErr error) {
 	defer closeAnswerer()
 	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum, sample: sample, noTestLog: noTestLog,
 		sc: score.New(normalise.Normalise, normalise.Version)}
+	if normaliserImpact {
+		sink.sc = score.NewWithNormaliserImpact()
+	}
 	if entries {
 		sink.entries, err = newEntryWriter(out)
 		if err != nil {

@@ -414,6 +414,51 @@ func TestPublishCheckSuiteBreakdown(t *testing.T) {
 	}
 }
 
+func TestPublishCheckNormaliserImpact(t *testing.T) {
+	_, flags, good := publishRepo(t)
+	if err := publishCheck(t, flags, marshal(t, good)); err != nil {
+		t.Fatalf("historical summary: %v", err)
+	}
+	good.Summary.NormaliserImpact = &score.NormaliserImpact{}
+	if err := publishCheck(t, flags, marshal(t, good)); err != nil {
+		t.Fatalf("zero impact: %v", err)
+	}
+
+	sc := score.NewWithNormaliserImpact()
+	for _, pair := range [][2]string{{"A", " A "}, {"A | B", "B | A"}, {"{ a: A | B; }", "{a:B|A}"}} {
+		sc.Add(&reference.Record{Type: pair[0]}, &pair[1])
+	}
+	good.Summary = sc.S
+	js := marshal(t, good)
+	if err := publishCheck(t, flags, js); err != nil {
+		t.Fatalf("recorded impact: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(js), &fields); err != nil {
+		t.Fatal(err)
+	}
+	summary := fields["summary"].(map[string]any)
+	for name, impact := range map[string]any{
+		"null":         nil,
+		"empty":        map[string]int{},
+		"missing rule": map[string]int{"whitespace": 1, "member_order": 2},
+		"extra rule":   map[string]int{"whitespace": 1, "member_order": 1, "separators": 1, "extra": 0},
+		"wrong case":   map[string]int{"Whitespace": 1, "member_order": 1, "separators": 1},
+		"null count":   map[string]any{"whitespace": nil, "member_order": 1, "separators": 2},
+		"negative":     score.NormaliserImpact{Whitespace: -1, MemberOrder: 3, Separators: 1},
+		"short sum":    score.NormaliserImpact{Whitespace: 2},
+		"over total":   score.NormaliserImpact{Whitespace: 3, MemberOrder: 1},
+		"overflow":     score.NormaliserImpact{Whitespace: math.MaxInt, MemberOrder: math.MaxInt, Separators: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			summary["normaliser_impact"] = impact
+			if err := publishCheck(t, flags, marshal(t, fields)); err == nil || !strings.Contains(err.Error(), "normaliser_impact") {
+				t.Errorf("publish-check: %v", err)
+			}
+		})
+	}
+}
+
 // TestPublishCheckErrorsQuoted: an error cannot put the file's bytes, or its
 // name's, on a line of their own in a CI log.
 func TestPublishCheckErrorsQuoted(t *testing.T) {

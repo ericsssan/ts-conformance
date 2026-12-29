@@ -236,7 +236,7 @@ Also reported, but not headline metrics:
 
 ### 4.2 The normaliser
 
-One normaliser, versioned (`normaliser_version` in every result), applied identically to tsgo's string and the checker's string. Each rule is listed on the site with the number of entries it turned from mismatch into match, per checker, so readers can see what it forgives.
+One normaliser, versioned (`normaliser_version` in every result), applied identically to tsgo's string and the checker's string. Runs with `--normaliser-impact` record the number of entries each rule turns from mismatch into match for the checker. The planned checker page will display these counts.
 
 The normaliser works on tokens, not characters. It first tokenises the type string: string literals (`'...'`, `"..."`, with escapes), template literal types (`` `...${...}...` ``, with nested types inside `${}` tokenised recursively), numeric literals, identifiers and keywords, and punctuation. Text inside string literals and the literal parts of template literals is never changed by any rule.
 
@@ -245,6 +245,23 @@ Initial rules:
 1. Collapse runs of whitespace between tokens to one space; trim. Whitespace inside string and template literals is kept.
 2. Sort the members of a union or intersection, recursively, using the grammar below. Rationale: member order depends on type creation order, which differs between implementations without changing the type.
 3. Treat `;` and `,` as the same separator between members of an object type literal (tokens, not literal text), and drop a trailing one.
+
+Impact attribution checks only the entries that match under the full normaliser
+and differ as exact strings. It compares the two forms after each cumulative
+stage and gives one count to the first stage where they agree.
+
+1. `whitespace` applies the existing spacing rules, including the whitespace
+   fallback outside the grammar, while preserving member order and separators.
+2. `member_order` also sorts union and intersection members where the grammar
+   permits it and drops leading `|` and `&` in type positions.
+3. `separators` uses the full normal form. This includes canonicalising object
+   and mapped type separators and dropping optional trailing commas in tuples
+   and parameter lists.
+
+For example, `B|A` and `A | B` first agree at `member_order`. When the same type
+appears in an object member and the object separators also differ, the match is
+credited to `separators`. The counts depend on this stage order. They describe
+incremental impact, with one count per entry even when rules overlap.
 
 Union and intersection grammar for rule 2. A *type position* is one of: the whole string; each comma-separated element inside `<...>` (type arguments), `[...]` (tuple elements) and `(...)` (a parenthesised type is one position; a parameter list has one position per parameter); a `{...}` member's type; a function or constructor type's return type after `=>`; each of the four parts of a conditional type `C extends E ? T : F`; the constraint and the default of a type parameter; each `${...}` inside a template literal type; a mapped type's key constraint, `as` clause and value type.
 

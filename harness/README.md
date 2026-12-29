@@ -15,11 +15,12 @@ harness selfcheck [--out DIR] [--filter GLOB]
 harness archive --out DIR
 harness archive --check
 harness verify [--inputs FILE] [--answers FILE]
-harness run --adapter NAME --out DIR [--build DIR] [--sandbox container|local] [--runtime docker|podman] [--image IMG [--unpinned-image]] [--baselines DIR] [--checker-version V] [--filter GLOB] [--sample N] [--no-test-log] [--entries]
+harness run --adapter NAME --out DIR [--build DIR] [--sandbox container|local] [--runtime docker|podman] [--image IMG [--unpinned-image]] [--baselines DIR] [--checker-version V] [--filter GLOB] [--sample N] [--no-test-log] [--entries] [--normaliser-impact]
 harness run-diff OLD_DIR NEW_DIR
 ```
 
 Corpus commands first load and validate `corpus.lock` and `harness.toml` (`--lock`, `--config` to point elsewhere). `run-diff` reads the two run directories directly.
+When scoring, the normaliser treats semicolons and commas as equal separators between object type members.
 
 `reference`, `selfcheck --out` and `run` clean the output path before checking it and resolve symlinks before writing. The directory must be absent or empty. The macOS companion file `._.harness-claim` is ignored when checking for emptiness. Each command holds `DIR/.harness-claim` while writing and removes its own claim on normal exit. An existing claim is reported by name. A signal can leave a claim behind. Remove a leftover claim only after confirming no harness run is using the directory.
 
@@ -41,6 +42,14 @@ Corpus commands first load and validate `corpus.lock` and `harness.toml` (`--loc
 - `run` runs one adapter over the pinned corpus and scores it, in one pass: the reference is built from the cache, each test variant is sent to the adapter as it is built, and the self-check scores the same stream. It writes `DIR/summary.json` (the checker's metrics, test statuses, sandbox), `DIR/selfcheck.json` and `DIR/counts.json`, and prints the headline numbers (coverage, exact, normalised, precision, declined) each with its unambiguous-only value next to it. A baselines tool's output is logged only when the run fails, and never with `--no-test-log`. A protocol adapter runs from `--build`, the directory holding what `adapters/<name>/adapter.toml` names under `{build}`; a baselines adapter (tsrs) runs from `--build` too, or is read from `--baselines DIR` that the checker already wrote (marked `debug_only`: the harness did not see how it was made). With `--sandbox local` the tool runs **unsandboxed on the host** with your user's access, for debugging only. `--sandbox container` (the default) needs a docker or podman server and refuses to fall back; `--sandbox local` is for debugging and its summary says `debug_only`. `summary.json` records the checker's version (`checker_version`, also printed with the numbers): `version` in `adapter.toml` where the repository pins the checker (ez-checker, ezno, tsrs), the pin for the tsgo row, else what `--checker-version` gives (the release tag or commit of what is in `--build`). Without one the run works but is not publishable. A SIGTERM or SIGINT that arrives before the results are written means no `summary.json` is written. A run stops sending tests after `max_consecutive_failures` failures in a row (the rest score as no answers, the summary says `aborted`, and the command exits non-zero).
 
 `summary.by_suite` counts entries by the pinned reference baseline's suite, including entries the checker did not answer. `publish-check` requires one bucket per suite in `corpus.lock` when the breakdown is present. For both `summary.by_suite` and `summary.by_language`, each bucket must have valid counts and the buckets must sum to `summary.all`. Older summaries may omit either breakdown. The 1 MiB limit applies to all summaries.
+
+Use `harness run --normaliser-impact` to record `summary.normaliser_impact`.
+It counts normalised-only matches by the first matching stage, in this
+order: `whitespace`, `member_order`, `separators`. A match that needs several
+rules counts once, at the stage where the two strings first agree. See
+[DESIGN.md 4.2](../docs/DESIGN.md#42-the-normaliser) for what each stage does.
+`publish-check` accepts summaries without this field. When present, all three
+counts must be non-negative integers and sum to `all.normalised - all.exact`.
 
 `run --adapter tsgo` is the [tsgo self-check](../adapters/tsgo/README.md): it also fails on any answer that differs from the reference, or on more unanswered queries than `corpus.lock` allows.
 
