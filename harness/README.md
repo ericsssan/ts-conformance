@@ -15,10 +15,11 @@ harness selfcheck [--out DIR] [--filter GLOB]
 harness archive --out DIR
 harness archive --check
 harness verify [--inputs FILE] [--answers FILE]
-harness run --adapter NAME --out DIR [--build DIR] [--sandbox container|local] [--runtime docker|podman] [--image IMG [--unpinned-image]] [--baselines DIR] [--checker-version V] [--filter GLOB] [--sample N] [--no-test-log]
+harness run --adapter NAME --out DIR [--build DIR] [--sandbox container|local] [--runtime docker|podman] [--image IMG [--unpinned-image]] [--baselines DIR] [--checker-version V] [--filter GLOB] [--sample N] [--no-test-log] [--entries]
+harness run-diff OLD_DIR NEW_DIR
 ```
 
-Every command first loads and validates `corpus.lock` and `harness.toml` (`--lock`, `--config` to point elsewhere).
+Corpus commands first load and validate `corpus.lock` and `harness.toml` (`--lock`, `--config` to point elsewhere). `run-diff` reads the two run directories directly.
 
 `reference`, `selfcheck --out` and `run` clean the output path before checking it and resolve symlinks before writing. The directory must be absent or empty. The macOS companion file `._.harness-claim` is ignored when checking for emptiness. Each command holds `DIR/.harness-claim` while writing and removes its own claim on normal exit. An existing claim is reported by name. A signal can leave a claim behind. Remove a leftover claim only after confirming no harness run is using the directory.
 
@@ -42,6 +43,12 @@ Every command first loads and validates `corpus.lock` and `harness.toml` (`--loc
 `summary.by_suite` counts entries by the pinned reference baseline's suite, including entries the checker did not answer. `publish-check` requires one bucket per suite in `corpus.lock` when the breakdown is present. For both `summary.by_suite` and `summary.by_language`, each bucket must have valid counts and the buckets must sum to `summary.all`. Older summaries may omit either breakdown. The 1 MiB limit applies to all summaries.
 
 `run --adapter tsgo` is the [tsgo self-check](../adapters/tsgo/README.md): it also fails on any answer that differs from the reference, or on more unanswered queries than `corpus.lock` allows.
+
+### Compare local runs
+
+Add `--entries` to both `run` commands. This writes `entries.jsonl`, with one `[id, outcome]` pair per scored reference entry, and records its SHA-256 in `summary.json`. Outcomes are `exact`, `normalised` (a match after normalisation only), `wrong` and `null` (declined). When a baseline repeats a reference ID, subsequent occurrences get a suffix such as `#occurrence=2`. Runs made without `--entries` need to be rerun to collect outcomes.
+
+`harness run-diff OLD_DIR NEW_DIR` prints both checker versions, counts for the old-to-new outcome pairs, and the changed IDs in lexicographic order. The checker name, repository, kind, TypeScript tag and commit, reference archive hashes, parser and normaliser versions, and sample settings must match. Filtered runs can be compared when they scored the same entries from the same reference inputs. Each entry file must have exactly the IDs present in the other and must agree with its own summary's hash and outcome totals. The command refuses aborted runs, summaries over 1 MiB, and entry files over 128 MiB or one million rows, with a 16 KiB limit per row.
 
 `run --sample N` sends and scores only about one test in N, picked by a hash of the test's name, so every run and every adapter get the same ones. The reference, its self-check and the archive hashes still cover the whole corpus. The summary says `partial` and records `sample`, so it is not publishable, and the run fails if the checker answered none of the sampled queries. For a baselines adapter the tool still runs over every test; only the scoring is sampled.
 

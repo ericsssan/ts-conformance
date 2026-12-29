@@ -79,7 +79,9 @@ func TestBaselinesAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink.flush(score.StatusCrash, "")
+	if err := sink.flush(score.StatusCrash); err != nil {
+		t.Fatal(err)
+	}
 	a := sink.sc.S.All
 	self := sink.self.result().Summary.All
 	if a.N != self.N || sum.Tests != 3 || sum.Statuses["ok"] != 2 || sum.Statuses["crash"] != 1 {
@@ -156,7 +158,9 @@ func TestRunBreakdowns(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		sink.flush(score.StatusCrash, "")
+		if err := sink.flush(score.StatusCrash); err != nil {
+			t.Fatal(err)
+		}
 		exact := score.Counts{N: 1, Covered: 1, Exact: 1, Normalised: 1}
 		want := score.LanguageCounts{
 			TS: exact, TSX: score.Counts{N: 1, Covered: 1, Normalised: 1},
@@ -219,7 +223,9 @@ done`}, nil, nil, runner.Limits{Timeout: 2 * time.Second, MemoryBytes: 1 << 30, 
 			t.Fatal(err)
 		}
 	}
-	sink.flush(score.StatusCrash, "")
+	if err := sink.flush(score.StatusCrash); err != nil {
+		t.Fatal(err)
+	}
 	want := map[string]score.Counts{
 		"compiler":    {N: 1, Covered: 1, Exact: 1, Normalised: 1, TrivialMatches: 1},
 		"conformance": {N: 2},
@@ -350,7 +356,9 @@ func TestBaselinesCorrectedSpan(t *testing.T) {
 	if _, err := reference.BuildSuite("conformance", filepath.Join(base, "conformance"), root, out, ""); err != nil {
 		t.Fatal(err)
 	}
-	sink.flush(score.StatusCrash, "")
+	if err := sink.flush(score.StatusCrash); err != nil {
+		t.Fatal(err)
+	}
 	if a := sink.sc.S.All; a.N != 1 || a.Exact != 1 {
 		t.Fatalf("N %d exact %d, statuses %v", a.N, a.Exact, sum.Statuses)
 	}
@@ -488,7 +496,9 @@ func TestSample(t *testing.T) {
 		if _, err := reference.BuildSuite("compiler", "testdata/fixture/baselines", "testdata/fixture", &reference.Outputs{Answers: sink, Inputs: sink}, ""); err != nil {
 			t.Fatal(err)
 		}
-		sink.flush(score.StatusCrash, "")
+		if err := sink.flush(score.StatusCrash); err != nil {
+			t.Fatal(err)
+		}
 		return sum, sink.self.result(), sink.sc.S
 	}
 	whole, wholeSelf, wholeScore := run(1)

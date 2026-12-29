@@ -52,6 +52,8 @@ type RunSummary struct {
 	// scored. They equal corpus.lock's only for the whole pinned corpus.
 	InputsSHA256  string `json:"inputs_sha256"`
 	AnswersSHA256 string `json:"answers_sha256"`
+	// EntriesSHA256 binds the optional local outcome file to this summary.
+	EntriesSHA256 string `json:"entries_sha256,omitempty"`
 	// Sandbox is "docker", "podman" or "local". Local results apply the
 	// timeout and output caps only and are for debugging, not publication.
 	Sandbox   string `json:"sandbox"`
@@ -180,7 +182,8 @@ type runSink struct {
 	// sample, when over 1, sends and scores only the tests sampled picks.
 	sample int
 	// arch, when set, hashes the reference stream as `harness archive` does.
-	arch *pinArchives
+	arch    *pinArchives
+	entries *entryWriter
 }
 
 const (
@@ -199,7 +202,9 @@ func (s *runSink) Put(name string, data []byte) error {
 	}
 	switch {
 	case strings.HasPrefix(name, "types/"):
-		s.flush(score.StatusCrash, "no test case")
+		if err := s.flush(score.StatusCrash); err != nil {
+			return err
+		}
 		// The reference names every answers file types/<suite>/<variant>.jsonl,
 		// including baselines with no TestInput.
 		suite, _, _ := strings.Cut(strings.TrimPrefix(name, "types/"), "/")
@@ -239,21 +244,32 @@ func readJSONL[T any](data []byte) ([]T, error) {
 
 // flush scores pending records that got no answers (a baseline without a
 // test case), counting the test under status.
-func (s *runSink) flush(status, detail string) {
+func (s *runSink) flush(status string) error {
 	recs, suite := s.pending, s.pendingSuite
 	if recs == nil {
-		return
+		return nil
 	}
 	s.pending, s.input, s.pendingSuite = nil, nil, ""
 	// Without a test case there is no name to sample by.
 	if s.sample > 1 {
-		return
+		return nil
 	}
 	s.sum.Tests++
 	s.sum.Statuses[status]++
 	for i := range recs {
-		s.sc.AddInSuite(&recs[i], nil, suite)
+		if err := s.scoreEntry(&recs[i], nil, suite); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func (s *runSink) scoreEntry(ref *reference.Record, answer *string, suite string) error {
+	outcome := s.sc.AddInSuite(ref, answer, suite)
+	if s.entries != nil {
+		return s.entries.add(ref.ID, outcome)
+	}
+	return nil
 }
 
 func (s *runSink) run(qs []reference.Query) error {
@@ -311,7 +327,9 @@ func (s *runSink) run(qs []reference.Query) error {
 				t = nil
 			}
 		}
-		s.sc.AddInSuite(&recs[i], t, refSuite)
+		if err := s.scoreEntry(&recs[i], t, refSuite); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -362,7 +380,7 @@ func sandboxFor(mode, runtime, image string, unpinned bool, ad *adapter.Adapter,
 
 func cmdRun(args []string) (runErr error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	var unpinned, noTestLog bool
+	var unpinned, noTestLog, entries bool
 	var sample int
 	var lockPath, configPath, out, filter, name, adaptersDir, buildDir, sandbox, runtime, image, baselines, version string
 	fs.StringVar(&lockPath, "lock", "corpus.lock", "path to corpus.lock")
@@ -370,6 +388,7 @@ func cmdRun(args []string) (runErr error) {
 	fs.StringVar(&out, "out", "", "write summary.json and selfcheck.json here (must not exist or be empty)")
 	fs.StringVar(&filter, "filter", "", "only baselines whose file name matches this glob (debugging; partial)")
 	fs.IntVar(&sample, "sample", 1, "send and score only about one test in N, the same ones every run; the result is partial and not publishable")
+	fs.BoolVar(&entries, "entries", false, "write per-entry outcomes for local run-diff")
 	fs.StringVar(&name, "adapter", "", "adapter name (adapters/<name>/adapter.toml)")
 	fs.StringVar(&adaptersDir, "adapters", "adapters", "adapters directory")
 	fs.StringVar(&buildDir, "build", "", "the adapter's build directory (holds what run names under {build})")
@@ -532,6 +551,13 @@ func cmdRun(args []string) (runErr error) {
 	defer closeAnswerer()
 	sink := &runSink{self: newSelfScorer(nil), ans: ans, ad: ad, sum: sum, sample: sample, noTestLog: noTestLog,
 		sc: score.New(normalise.Normalise, normalise.Version)}
+	if entries {
+		sink.entries, err = newEntryWriter(out)
+		if err != nil {
+			return err
+		}
+		defer sink.entries.file.Close()
+	}
 	sink.sc.S.ByLanguage = &score.LanguageCounts{}
 	sink.sc.S.BySuite = make(map[string]score.Counts, len(l.Suites))
 	for _, suite := range l.Suites {
@@ -544,7 +570,9 @@ func cmdRun(args []string) (runErr error) {
 	if err != nil {
 		return err
 	}
-	sink.flush(score.StatusCrash, "no test case")
+	if err := sink.flush(score.StatusCrash); err != nil {
+		return err
+	}
 	if sum.InputsSHA256, sum.AnswersSHA256, err = sink.arch.close(counts); err != nil {
 		return err
 	}
@@ -552,6 +580,12 @@ func cmdRun(args []string) (runErr error) {
 		sum.Restarts = p.r.Restarts
 	}
 	sum.Summary = sink.sc.S
+	if sink.entries != nil {
+		sum.EntriesSHA256, err = sink.entries.finish()
+		if err != nil {
+			return err
+		}
+	}
 	sum.Seconds = int64(time.Since(start).Seconds())
 
 	res := sink.self.result()

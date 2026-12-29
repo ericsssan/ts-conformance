@@ -115,28 +115,44 @@ func (s *Scorer) Add(ref *reference.Record, answer *string) {
 	s.AddInSuite(ref, answer, "")
 }
 
+// Outcome is the most specific scoring result for one entry.
+type Outcome int
+
+const (
+	Declined Outcome = iota
+	Wrong
+	Normalised
+	Exact
+)
+
+func (o Outcome) String() string {
+	return [...]string{"null", "wrong", "normalised", "exact"}[o]
+}
+
 // AddInSuite scores an entry from a named reference suite and updates its
 // bucket when the summary tracks suites.
-func (s *Scorer) AddInSuite(ref *reference.Record, answer *string, suite string) {
-	if ref.Has(reference.FlagUnanchored) {
-		answer = nil
+func (s *Scorer) AddInSuite(ref *reference.Record, answer *string, suite string) Outcome {
+	outcome := Declined
+	if answer != nil && !ref.Has(reference.FlagUnanchored) {
+		switch {
+		case *answer == ref.Type:
+			outcome = Exact
+		case s.norm(*answer) == s.norm(ref.Type):
+			outcome = Normalised
+		default:
+			outcome = Wrong
+		}
 	}
-	var cov, exact, norm, trivial bool
-	if answer != nil {
-		cov = true
-		exact = *answer == ref.Type
-		norm = exact || s.norm(*answer) == s.norm(ref.Type)
-		trivial = norm && (ref.Type == "any" || ref.Type == "unknown" || ref.Type == "never")
-	}
+	trivial := outcome >= Normalised && (ref.Type == "any" || ref.Type == "unknown" || ref.Type == "never")
 	add := func(c *Counts) {
 		c.N++
-		if cov {
+		if outcome > Declined {
 			c.Covered++
 		}
-		if exact {
+		if outcome == Exact {
 			c.Exact++
 		}
-		if norm {
+		if outcome >= Normalised {
 			c.Normalised++
 		}
 		if trivial {
@@ -158,6 +174,7 @@ func (s *Scorer) AddInSuite(ref *reference.Record, answer *string, suite string)
 	if !ref.Has(reference.FlagInErrorTest) {
 		add(&s.S.NoErrorTests)
 	}
+	return outcome
 }
 
 // Pct formats n/d as a percentage with two decimals, "n/a" when d is 0.
