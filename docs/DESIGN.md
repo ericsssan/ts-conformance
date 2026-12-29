@@ -344,6 +344,13 @@ unanchored entries. Suffixes are case-insensitive. `.d.ts` takes precedence
 over `.ts`, while `.d.mts` and `.d.cts` use `mts` and `cts` respectively.
 Entries with any other suffix or no suffix go in `other`.
 
+`summary.by_suite` partitions `summary.all` by pinned reference suite
+(`compiler` and `conformance` on the current pin), including declined entries.
+Checker pages show the same metrics by suite as by language. Coverage and
+match rates use all entries in that suite, including declines. Precision uses
+covered entries. For historical summaries without `summary.by_suite`, the
+page says the reference suite breakdown was not recorded.
+
 ## 5. Producing results
 
 ### 5.1 Repository layout

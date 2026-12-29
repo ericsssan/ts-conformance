@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -161,6 +162,15 @@ func (r row) Languages() []scope {
 		{"ts", by.TS}, {"tsx", by.TSX}, {"d.ts", by.DTS}, {"js", by.JS},
 		{"jsx", by.JSX}, {"mts", by.MTS}, {"cts", by.CTS}, {"other", by.Other},
 	}
+}
+
+func (r row) Suites() []scope {
+	by := r.Summary.BySuite
+	suites := make([]scope, 0, len(by))
+	for _, name := range slices.Sorted(maps.Keys(by)) {
+		suites = append(suites, scope{name, by[name]})
+	}
+	return suites
 }
 
 type page struct {

@@ -102,6 +102,7 @@ func TestEscaping(t *testing.T) {
 	c.Repository = "javascript:alert(1)"
 	c.Version, c.Scope, c.Image, c.ParserVersion = hostile, hostile, hostile, hostile
 	c.Summary.NormaliserVersion = hostile
+	c.Summary.BySuite = map[string]score.Counts{hostile: c.Summary.All}
 	c.Statuses = map[string]int{hostile: 1}
 	for name, p := range build(t, in) {
 		for _, bad := range []string{"<script", "<img", `href="javascript:`} {

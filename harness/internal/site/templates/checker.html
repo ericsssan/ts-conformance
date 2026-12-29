@@ -29,6 +29,17 @@
 </div>
 {{else}}<p>The source language breakdown was not recorded for this run.</p>
 {{end}}
+<h2>By reference suite</h2>
+{{with .Suites}}<div class="scroll">
+<table>
+{{template "metrics-head" "Suite"}}
+<tbody>
+{{range .}}{{template "metrics-row" .}}
+{{end}}</tbody>
+</table>
+</div>
+{{else}}<p>The reference suite breakdown was not recorded for this run.</p>
+{{end}}
 <h2>Tests by status</h2>
 <table>
 <thead><tr><th>Status</th><th>Tests</th></tr></thead>
