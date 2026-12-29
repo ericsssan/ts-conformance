@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
+	"github.com/ericsssan/ts-conformance/harness/internal/score"
 )
 
 const siteCommit = "0123456789abcdef0123456789abcdef01234567"
@@ -33,7 +34,11 @@ func siteRepo(t *testing.T) (dir, out string, args []string, good *RunSummary) {
 func TestSite(t *testing.T) {
 	dir, out, args, good := siteRepo(t)
 	p := filepath.Join(dir, "summary.json")
-	writeFile(t, p, marshal(t, good))
+	js := marshal(t, good)
+	if strings.Contains(js, `"by_language"`) {
+		t.Fatal("historical fixture has a language breakdown")
+	}
+	writeFile(t, p, js)
 	if err := cmdSite(append(args, p)); err != nil {
 		t.Fatal(err)
 	}
@@ -43,15 +48,61 @@ func TestSite(t *testing.T) {
 			t.Fatal(err)
 		}
 		if f == "checkers/x.html" {
-			for _, want := range []string{"&lt;b&gt;made up&lt;/b&gt;", "v1.2.3"} {
+			for _, want := range []string{"&lt;b&gt;made up&lt;/b&gt;", "v1.2.3", "The source language breakdown was not recorded for this run."} {
 				if !strings.Contains(string(b), want) {
 					t.Errorf("no %q", want)
 				}
+			}
+			if strings.Contains(string(b), "<th>Language</th>") {
+				t.Error("historical summary has a language table")
 			}
 		}
 	}
 	if err := cmdSite(append(args, p)); err == nil {
 		t.Error("wrote into a directory that is not empty")
+	}
+}
+
+func TestSiteLanguageBreakdown(t *testing.T) {
+	dir, out, args, good := siteRepo(t)
+	all := score.Counts{N: 7, Covered: 4, Exact: 2, Normalised: 3, TrivialMatches: 1}
+	good.Summary.All, good.Summary.Unambiguous, good.Summary.NoErrorTests = all, all, all
+	good.Summary.ByLanguage = &score.LanguageCounts{
+		TS:    score.Counts{N: 4, Covered: 3, Exact: 1, Normalised: 2, TrivialMatches: 1},
+		DTS:   score.Counts{N: 1},
+		Other: score.Counts{N: 2, Covered: 1, Exact: 1, Normalised: 1},
+	}
+	p := filepath.Join(dir, "summary.json")
+	writeFile(t, p, marshal(t, good))
+	if err := cmdSite(append(args, p)); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "checkers/x.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(b)
+	for _, want := range []string{
+		"&lt;b&gt;made up&lt;/b&gt;",
+		"<th>Language</th><th>Entries</th><th>Coverage</th><th>Exact match</th><th>Normalised match</th><th>Precision</th><th>Declined</th><th>Wrong</th><th>Matches on any, unknown, never</th>",
+		`<th scope="row">ts</th><td>4</td><td>75.00%</td><td>25.00%</td><td>50.00%</td><td>66.67%</td><td>1</td><td>1</td><td>1</td>`,
+		`<th scope="row">d.ts</th><td>1</td><td>0.00%</td><td>0.00%</td><td>0.00%</td><td>n/a</td><td>1</td><td>0</td><td>0</td>`,
+		`<th scope="row">other</th><td>2</td><td>50.00%</td><td>50.00%</td><td>50.00%</td><td>100.00%</td><td>1</td><td>0</td><td>0</td>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("no %q", want)
+		}
+	}
+	for _, language := range []string{"tsx", "js", "jsx", "mts", "cts"} {
+		want := `<th scope="row">` + language + `</th><td>0</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>0</td><td>0</td><td>0</td>`
+		if !strings.Contains(page, want) {
+			t.Errorf("no empty row for %s", language)
+		}
+	}
+	for _, bad := range []string{"<b>made up</b>", "breakdown was not recorded"} {
+		if strings.Contains(page, bad) {
+			t.Errorf("has %q", bad)
+		}
 	}
 }
 

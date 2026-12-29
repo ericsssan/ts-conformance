@@ -1,3 +1,6 @@
+{{define "metrics-head"}}<thead><tr><th>{{.}}</th><th>Entries</th><th>Coverage</th><th>Exact match</th><th>Normalised match</th><th>Precision</th><th>Declined</th><th>Wrong</th><th>Matches on any, unknown, never</th></tr></thead>{{end}}
+{{define "metrics-row"}}<tr><th scope="row">{{.Label}}</th>{{with .Counts}}<td>{{.N}}</td><td>{{pct .Covered .N}}</td><td>{{pct .Exact .N}}</td><td>{{pct .Normalised .N}}</td><td>{{precision .}}</td><td>{{.Declined}}</td><td>{{.Wrong}}</td><td>{{.TrivialMatches}}</td>{{end}}</tr>{{end}}
+
 {{define "checker.html"}}{{template "head" .}}{{with .Row}}{{if .Reference}}<p>A reference row, not a checker.</p>
 {{end}}<dl>
 <dt>Stated scope</dt><dd>{{.Checker.Scope}}</dd>
@@ -9,12 +12,23 @@
 <h2>Metrics</h2>
 <div class="scroll">
 <table>
-<thead><tr><th>Scope</th><th>Entries</th><th>Coverage</th><th>Exact match</th><th>Normalised match</th><th>Precision</th><th>Declined</th><th>Wrong</th><th>Matches on any, unknown, never</th></tr></thead>
+{{template "metrics-head" "Scope"}}
 <tbody>
-{{range .Scopes}}<tr><th scope="row">{{.Label}}</th>{{with .Counts}}<td>{{.N}}</td><td>{{pct .Covered .N}}</td><td>{{pct .Exact .N}}</td><td>{{pct .Normalised .N}}</td><td>{{precision .}}</td><td>{{.Declined}}</td><td>{{.Wrong}}</td><td>{{.TrivialMatches}}</td>{{end}}</tr>
+{{range .Scopes}}{{template "metrics-row" .}}
 {{end}}</tbody>
 </table>
 </div>
+<h2>By source language</h2>
+{{with .Languages}}<div class="scroll">
+<table>
+{{template "metrics-head" "Language"}}
+<tbody>
+{{range .}}{{template "metrics-row" .}}
+{{end}}</tbody>
+</table>
+</div>
+{{else}}<p>The source language breakdown was not recorded for this run.</p>
+{{end}}
 <h2>Tests by status</h2>
 <table>
 <thead><tr><th>Status</th><th>Tests</th></tr></thead>
