@@ -433,7 +433,7 @@ Every page, and the notes of every weekly release, starts with the [Disclaimer s
 Pages:
 
 - **Overview.** One row per checker, sorted alphabetically (not by score): coverage, exact, normalised, precision with declined count, the checker's own stated scope in one line, checker version and the release date of that version (or the commit date when tracked at HEAD), and a link to its adapter README. Reference rows (tsgo self-check, tsc 6, constant `any`) in a separate table above.
-- **Checker page.** History chart of the three metrics with pin changes marked; test status counts; breakdowns (M4); top mismatch groups with examples; the normaliser rules and how many entries each one affected for this checker.
+- **Checker page.** The page shows source language and reference suite breakdowns from run summaries. The full scope includes a history chart of the three metrics with pin changes marked, test status counts, breakdowns (M4), top mismatch groups with examples, and the normaliser rules and how many entries each one affected for this checker.
 - **Test page.** For one test: the source, the tsgo type of each entry, and each checker's answer. Linked from every mismatch example.
 - **Methodology.** This document's sections 2 to 4 in plain language, the limitations below, and the disclosure.
 
