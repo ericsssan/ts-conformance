@@ -152,6 +152,17 @@ type row struct {
 	Scopes                              []scope
 }
 
+func (r row) Languages() []scope {
+	by := r.Summary.ByLanguage
+	if by == nil {
+		return nil
+	}
+	return []scope{
+		{"ts", by.TS}, {"tsx", by.TSX}, {"d.ts", by.DTS}, {"js", by.JS},
+		{"jsx", by.JSX}, {"mts", by.MTS}, {"cts", by.CTS}, {"other", by.Other},
+	}
+}
+
 type page struct {
 	*Input
 	Title, CSP, Root, Project string
