@@ -356,6 +356,64 @@ func TestPublishCheckLanguageBreakdown(t *testing.T) {
 	}
 }
 
+func TestPublishCheckSuiteBreakdown(t *testing.T) {
+	_, flags, good := publishRepo(t)
+	right, wrong := "string", "number"
+	good.Summary = scored(&right, &wrong, nil)
+	if err := publishCheck(t, flags, marshal(t, good)); err != nil {
+		t.Fatalf("historical summary: %v", err)
+	}
+	compiler := score.Counts{N: 2, Covered: 1, Exact: 1, Normalised: 1}
+	conformance := score.Counts{N: 1, Covered: 1}
+	good.Summary.BySuite = map[string]score.Counts{"compiler": compiler, "conformance": conformance}
+	js := marshal(t, good)
+	if err := publishCheck(t, flags, js); err != nil {
+		t.Fatalf("suite breakdown: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(js), &fields); err != nil {
+		t.Fatal(err)
+	}
+	summary := fields["summary"].(map[string]any)
+	for name, by := range map[string]any{
+		"null":             nil,
+		"empty":            map[string]any{},
+		"missing suite":    map[string]score.Counts{"compiler": good.Summary.All},
+		"unexpected suite": map[string]score.Counts{"compiler": compiler, "other": conformance},
+		"extra suite":      map[string]score.Counts{"compiler": compiler, "conformance": conformance, "extra": {}},
+		"wrong case":       map[string]score.Counts{"Compiler": compiler, "conformance": conformance},
+		"null bucket":      map[string]any{"compiler": compiler, "conformance": nil},
+		"short sum":        map[string]score.Counts{"compiler": compiler, "conformance": {}},
+		"wrong outcome":    map[string]score.Counts{"compiler": compiler, "conformance": {N: 1, Covered: 1, Normalised: 1}},
+		"impossible count": map[string]score.Counts{"compiler": {N: 4, Covered: 2, Exact: 1, Normalised: 1}, "conformance": {N: -1}},
+		"overflow":         map[string]score.Counts{"compiler": {N: math.MaxInt}, "conformance": {N: math.MaxInt}},
+	} {
+		summary["by_suite"] = by
+		if err := publishCheck(t, flags, marshal(t, fields)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	broken := strings.Replace(js, `"compiler":{"n":2,"covered":1,"exact":1,"normalised":1,"trivial_matches":0,"declined":1`,
+		`"compiler":{"n":2,"covered":1,"exact":1,"normalised":1,"trivial_matches":0,"declined":0`, 1)
+	if broken == js || publishCheck(t, flags, broken) == nil {
+		t.Error("inconsistent derived count accepted or fixture unchanged")
+	}
+	good.Summary.BySuite = map[string]score.Counts{"compiler": good.Summary.All, "conformance": {}}
+	if err := publishCheck(t, flags, marshal(t, good)); err != nil {
+		t.Fatalf("zero bucket: %v", err)
+	}
+	if len(js) >= maxSummaryBytes {
+		t.Fatalf("summary length %d exceeds available space", len(js))
+	}
+	atCap := js + strings.Repeat(" ", maxSummaryBytes-len(js))
+	if err := publishCheck(t, flags, atCap); err != nil {
+		t.Fatalf("at size cap: %v", err)
+	}
+	if err := publishCheck(t, flags, atCap+" "); err == nil || !strings.Contains(err.Error(), "bytes") {
+		t.Errorf("over size cap: %v", err)
+	}
+}
+
 // TestPublishCheckErrorsQuoted: an error cannot put the file's bytes, or its
 // name's, on a line of their own in a CI log.
 func TestPublishCheckErrorsQuoted(t *testing.T) {

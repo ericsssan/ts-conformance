@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/adapter"
 	"github.com/ericsssan/ts-conformance/harness/internal/archive"
@@ -104,7 +106,7 @@ func TestBaselinesAdapter(t *testing.T) {
 	}
 }
 
-func TestRunLanguageBreakdown(t *testing.T) {
+func TestRunBreakdowns(t *testing.T) {
 	root := t.TempDir()
 	baselines := filepath.Join(root, "baselines")
 	var source, baseline, answered strings.Builder
@@ -132,17 +134,27 @@ func TestRunLanguageBreakdown(t *testing.T) {
 	writeFile(t, filepath.Join(baselines, "orphan.types"),
 		"//// [tests/cases/compiler/missing.ts] ////\n\n=== orphan.jsx ===\nx;\n>x : string\n")
 
+	// Use the same variant name in both suites. The checker gives no
+	// conformance answers even though it answered the compiler variant.
+	conformance := filepath.Join(root, "conformance-baselines")
+	writeFile(t, filepath.Join(root, "tests/cases/conformance/mixed.js"), "x;\n")
+	writeFile(t, filepath.Join(conformance, "mixed.types"),
+		"//// [tests/cases/conformance/mixed.js] ////\n\n=== mixed.js ===\nx;\n>x : string\n")
+
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "compiler/mixed.types"), answered.String())
 	for _, filter := range []string{"", "mixed*"} {
 		sc := score.New(normalise.Normalise, normalise.Version)
 		sc.S.ByLanguage = &score.LanguageCounts{}
+		sc.S.BySuite = map[string]score.Counts{"compiler": {}, "conformance": {}}
 		sum := &RunSummary{Statuses: map[string]int{}}
 		sink := &runSink{sc: sc, sum: sum, self: newSelfScorer(nil), noTestLog: true,
-			ans: &baselinesAnswerer{dir: dir, roots: map[string]string{"compiler": root}},
+			ans: &baselinesAnswerer{dir: dir, roots: map[string]string{"compiler": root, "conformance": root}},
 			ad:  &adapter.Adapter{Placeholders: []string{"?"}}}
-		if _, err := reference.BuildSuite("compiler", baselines, root, &reference.Outputs{Answers: sink, Inputs: sink}, filter); err != nil {
-			t.Fatal(err)
+		for _, suite := range []struct{ name, dir string }{{"compiler", baselines}, {"conformance", conformance}} {
+			if _, err := reference.BuildSuite(suite.name, suite.dir, root, &reference.Outputs{Answers: sink, Inputs: sink}, filter); err != nil {
+				t.Fatal(err)
+			}
 		}
 		sink.flush(score.StatusCrash, "")
 		exact := score.Counts{N: 1, Covered: 1, Exact: 1, Normalised: 1}
@@ -152,20 +164,69 @@ func TestRunLanguageBreakdown(t *testing.T) {
 			JS:  score.Counts{N: 1}, JSX: score.Counts{N: 1, Covered: 1},
 			MTS: exact, CTS: exact, Other: exact,
 		}
-		all := score.Counts{N: 8, Covered: 7, Exact: 5, Normalised: 6, TrivialMatches: 1}
-		unambiguous := all
-		var noErrors score.Counts
+		compiler := score.Counts{N: 8, Covered: 7, Exact: 5, Normalised: 6, TrivialMatches: 1}
+		unambiguous := compiler
+		unambiguous.N++
+		noErrors := score.Counts{N: 1}
+		want.JS.N++
 		if filter == "" {
 			want.JSX.N++
-			all.N++
+			compiler.N++
 			noErrors.N++
 		}
+		all := compiler
+		all.N++
 		if got := *sc.S.ByLanguage; got != want {
 			t.Errorf("filter %q: by_language = %+v, want %+v", filter, got, want)
+		}
+		wantSuites := map[string]score.Counts{"compiler": compiler, "conformance": {N: 1}}
+		if !maps.Equal(sc.S.BySuite, wantSuites) {
+			t.Errorf("filter %q: by_suite = %+v, want %+v", filter, sc.S.BySuite, wantSuites)
 		}
 		if sc.S.All != all || sc.S.Unambiguous != unambiguous || sc.S.NoErrorTests != noErrors || sum.PlaceholderAnswer != 1 {
 			t.Errorf("filter %q: summary = %+v, placeholders = %d", filter, sc.S, sum.PlaceholderAnswer)
 		}
+	}
+}
+
+func TestRunProtocolSuiteBreakdown(t *testing.T) {
+	root := t.TempDir()
+	baselines := filepath.Join(root, "baselines")
+	writeFile(t, filepath.Join(root, "tests/cases/compiler/case.ts"), "x;\n")
+	writeFile(t, filepath.Join(baselines, "case.types"),
+		"//// [tests/cases/compiler/case.ts] ////\n\n=== case.ts ===\nx;\n>x : any\n")
+	writeFile(t, filepath.Join(root, "tests/cases/conformance/case.ts"), "x;\n")
+	conformance := filepath.Join(root, "conformance-baselines")
+	writeFile(t, filepath.Join(conformance, "case.types"),
+		"//// [tests/cases/conformance/case.ts] ////\n\n=== case.ts ===\nx;\n>x : any\n\n=== missing.ts ===\nx;\n>x : any\n")
+
+	r, err := runner.New([]string{"/bin/sh", "-c", `while read -r request; do
+case "$request" in
+  *'"test":"compiler/case"'*) printf '%s\n' '{"test":"compiler/case","status":"ok","results":[{"id":"compiler/case#case.ts#0","type":"any"}]}' ;;
+  *'"test":"conformance/case"'*) printf '%s\n' '{"test":"conformance/case","status":"ok","results":[]}' ;;
+esac
+done`}, nil, nil, runner.Limits{Timeout: 2 * time.Second, MemoryBytes: 1 << 30, StdoutBytes: 1024, LineBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	sc := score.New(normalise.Normalise, normalise.Version)
+	sc.S.BySuite = map[string]score.Counts{"compiler": {}, "conformance": {}}
+	sink := &runSink{self: newSelfScorer(nil), ans: &protocolAnswerer{r: r}, ad: &adapter.Adapter{},
+		sc: sc, sum: &RunSummary{Statuses: map[string]int{}}, noTestLog: true}
+	for _, suite := range []struct{ name, dir string }{{"compiler", baselines}, {"conformance", conformance}} {
+		if _, err := reference.BuildSuite(suite.name, suite.dir, root, &reference.Outputs{Answers: sink, Inputs: sink}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sink.flush(score.StatusCrash, "")
+	want := map[string]score.Counts{
+		"compiler":    {N: 1, Covered: 1, Exact: 1, Normalised: 1, TrivialMatches: 1},
+		"conformance": {N: 2},
+	}
+	all := score.Counts{N: 3, Covered: 1, Exact: 1, Normalised: 1, TrivialMatches: 1}
+	if !maps.Equal(sc.S.BySuite, want) || sc.S.All != all || sink.sum.Statuses[score.StatusOK] != 2 {
+		t.Errorf("by_suite = %+v, all = %+v, statuses = %v", sc.S.BySuite, sc.S.All, sink.sum.Statuses)
 	}
 }
 
@@ -423,6 +484,7 @@ func TestSample(t *testing.T) {
 		sink := &runSink{self: newSelfScorer(nil), ans: &baselinesAnswerer{dir: t.TempDir()}, ad: &adapter.Adapter{},
 			sum: sum, sample: sample, sc: score.New(normalise.Normalise, normalise.Version)}
 		sink.sc.S.ByLanguage = &score.LanguageCounts{}
+		sink.sc.S.BySuite = map[string]score.Counts{"compiler": {}, "conformance": {}}
 		if _, err := reference.BuildSuite("compiler", "testdata/fixture/baselines", "testdata/fixture", &reference.Outputs{Answers: sink, Inputs: sink}, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -445,6 +507,12 @@ func TestSample(t *testing.T) {
 	}
 	if partScore.ByLanguage.TS != partScore.All || wholeScore.ByLanguage.TS != wholeScore.All {
 		t.Errorf("language totals differ from overall totals for TS-only sample or full run")
+	}
+	for _, summary := range []score.Summary{partScore, wholeScore} {
+		want := map[string]score.Counts{"compiler": summary.All, "conformance": {}}
+		if !maps.Equal(summary.BySuite, want) {
+			t.Errorf("by_suite = %+v, want %+v", summary.BySuite, want)
+		}
 	}
 	if partSelf.Summary.All.N != wholeSelf.Summary.All.N {
 		t.Errorf("self-check N %d, whole %d", partSelf.Summary.All.N, wholeSelf.Summary.All.N)

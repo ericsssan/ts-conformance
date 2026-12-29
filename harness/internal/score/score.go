@@ -53,8 +53,10 @@ type Summary struct {
 	// Without entries from tests that have an error baseline.
 	NoErrorTests Counts `json:"no_error_tests"`
 	// ByLanguage partitions All. Older runs and the reference self-check omit it.
-	ByLanguage        *LanguageCounts `json:"by_language,omitempty"`
-	NormaliserVersion string          `json:"normaliser_version"`
+	ByLanguage *LanguageCounts `json:"by_language,omitempty"`
+	// BySuite partitions All by the suite of each reference baseline.
+	BySuite           map[string]Counts `json:"by_suite,omitempty"`
+	NormaliserVersion string            `json:"normaliser_version"`
 }
 
 // LanguageCounts groups entries by the suffix of their reference filename.
@@ -110,6 +112,12 @@ func New(norm Normaliser, version string) *Scorer {
 // checker declined). Unanchored entries are never sent to a checker and count
 // as declined whatever answer is passed.
 func (s *Scorer) Add(ref *reference.Record, answer *string) {
+	s.AddInSuite(ref, answer, "")
+}
+
+// AddInSuite scores an entry from a named reference suite and updates its
+// bucket when the summary tracks suites.
+func (s *Scorer) AddInSuite(ref *reference.Record, answer *string, suite string) {
 	if ref.Has(reference.FlagUnanchored) {
 		answer = nil
 	}
@@ -138,6 +146,11 @@ func (s *Scorer) Add(ref *reference.Record, answer *string) {
 	add(&s.S.All)
 	if s.S.ByLanguage != nil {
 		add(s.S.ByLanguage.forFile(ref.File))
+	}
+	if suite != "" && s.S.BySuite != nil {
+		bucket := s.S.BySuite[suite]
+		add(&bucket)
+		s.S.BySuite[suite] = bucket
 	}
 	if !ref.Has(reference.FlagAmbiguousSplit) && !ref.Has(reference.FlagAmbiguousAnchor) && !ref.Has(reference.FlagUnanchored) {
 		add(&s.S.Unambiguous)
