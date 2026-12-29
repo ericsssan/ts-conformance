@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
 	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 )
 
@@ -33,6 +34,54 @@ func TestScorer(t *testing.T) {
 	}
 	if e := s.S.NoErrorTests; e.N != 5 || e.Exact != 1 {
 		t.Errorf("no error tests %+v", e)
+	}
+}
+
+func TestNormaliserImpact(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref string
+		answer    *string
+		flags     []string
+		outcome   Outcome
+		want      NormaliserImpact
+	}{
+		{name: "whitespace", ref: "A | B", answer: str(" A|B "), outcome: Normalised, want: NormaliserImpact{Whitespace: 1}},
+		{name: "fallback whitespace", ref: "A @ B", answer: str("A  @ B"), outcome: Normalised, want: NormaliserImpact{Whitespace: 1}},
+		{name: "union and whitespace", ref: "A | B", answer: str(" B|A "), outcome: Normalised, want: NormaliserImpact{MemberOrder: 1}},
+		{name: "intersection", ref: "A & B", answer: str("B & A"), outcome: Normalised, want: NormaliserImpact{MemberOrder: 1}},
+		{name: "leading operator", ref: "A", answer: str("| A"), outcome: Normalised, want: NormaliserImpact{MemberOrder: 1}},
+		{name: "object separators", ref: "{ a: A; b: B; }", answer: str("{ a: A, b: B; }"), outcome: Normalised, want: NormaliserImpact{Separators: 1}},
+		{name: "trailing mapped separator", ref: "{ [K in A]: B; }", answer: str("{ [K in A]: B }"), outcome: Normalised, want: NormaliserImpact{Separators: 1}},
+		{name: "trailing tuple comma", ref: "[A]", answer: str("[A,]"), outcome: Normalised, want: NormaliserImpact{Separators: 1}},
+		{name: "trailing parameter comma", ref: "(x: A) => B", answer: str("(x: A,) => B"), outcome: Normalised, want: NormaliserImpact{Separators: 1}},
+		{name: "combined in template", ref: "`x${{ a: A | B; }}`", answer: str("`x${{a:B|A}}`"), outcome: Normalised, want: NormaliserImpact{Separators: 1}},
+		{name: "exact", ref: "A | B", answer: str("A | B"), outcome: Exact},
+		{name: "wrong literal", ref: `"a  b"`, answer: str(`"a b"`), outcome: Wrong},
+		{name: "overload order", ref: "(() => A) & (() => B)", answer: str("(() => B) & (() => A)"), outcome: Wrong},
+		{name: "declined", ref: "A", outcome: Declined},
+		{name: "unanchored", ref: "A", answer: str(" A"), flags: []string{reference.FlagUnanchored}, outcome: Declined},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := &reference.Record{Type: tc.ref, File: "test.ts", Flags: tc.flags}
+			plain := New(normalise.Normalise, normalise.Version)
+			tracked := NewWithNormaliserImpact()
+			for _, s := range []*Scorer{plain, tracked} {
+				s.S.ByLanguage = &LanguageCounts{}
+				s.S.BySuite = map[string]Counts{"compiler": {}}
+				if got := s.AddInSuite(ref, tc.answer, "compiler"); got != tc.outcome {
+					t.Errorf("outcome = %s, want %s", got, tc.outcome)
+				}
+			}
+			if got := *tracked.S.NormaliserImpact; got != tc.want {
+				t.Errorf("impact = %+v, want %+v", got, tc.want)
+			}
+			tracked.S.NormaliserImpact = nil
+			without, _ := json.Marshal(plain.S)
+			with, _ := json.Marshal(tracked.S)
+			if string(without) != string(with) {
+				t.Errorf("tracking changed the score\n%s\n%s", without, with)
+			}
+		})
 	}
 }
 

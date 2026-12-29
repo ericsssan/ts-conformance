@@ -178,6 +178,10 @@ func publishable(s *RunSummary, repo *repoFiles, adaptersDir string) error {
 	if by := s.Summary.BySuite; by != nil {
 		refuse(!suitePartition(by, l.Suites, all), "by_suite does not partition all across the pinned suites")
 	}
+	if impact := s.Summary.NormaliserImpact; impact != nil && possible(all) {
+		refuse(!impactPartition(impact, all.Normalised-all.Exact),
+			"normaliser_impact does not partition normalised-only matches")
+	}
 	// The self-check of a run fails without entries of both.
 	refuse(all.N <= 0 || s.Summary.Unambiguous.N <= 0, "no entries scored")
 	// A placeholder answer is scored as declined.
@@ -207,6 +211,16 @@ func publishable(s *RunSummary, repo *repoFiles, adaptersDir string) error {
 func possible(c score.Counts) bool {
 	return c.Exact >= 0 && c.Exact <= c.Normalised && c.Normalised <= c.Covered && c.Covered <= c.N &&
 		c.TrivialMatches >= 0 && c.TrivialMatches <= c.Normalised
+}
+
+func impactPartition(impact *score.NormaliserImpact, left int) bool {
+	for _, count := range [...]int{impact.Whitespace, impact.MemberOrder, impact.Separators} {
+		if count < 0 || count > left {
+			return false
+		}
+		left -= count
+	}
+	return left == 0
 }
 
 // possibleSubset reports whether c can count some of the entries all counts:

@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/ericsssan/ts-conformance/harness/internal/normalise"
 	"github.com/ericsssan/ts-conformance/harness/internal/reference"
 )
 
@@ -55,8 +56,17 @@ type Summary struct {
 	// ByLanguage partitions All. Older runs and the reference self-check omit it.
 	ByLanguage *LanguageCounts `json:"by_language,omitempty"`
 	// BySuite partitions All by the suite of each reference baseline.
-	BySuite           map[string]Counts `json:"by_suite,omitempty"`
+	BySuite map[string]Counts `json:"by_suite,omitempty"`
+	// NormaliserImpact partitions All.Normalised minus All.Exact.
+	NormaliserImpact  *NormaliserImpact `json:"normaliser_impact,omitempty"`
 	NormaliserVersion string            `json:"normaliser_version"`
+}
+
+// NormaliserImpact counts normalised-only matches by their first matching stage.
+type NormaliserImpact struct {
+	Whitespace  int `json:"whitespace"`
+	MemberOrder int `json:"member_order"`
+	Separators  int `json:"separators"`
 }
 
 // LanguageCounts groups entries by the suffix of their reference filename.
@@ -108,6 +118,13 @@ func New(norm Normaliser, version string) *Scorer {
 	return &Scorer{norm: norm, S: Summary{NormaliserVersion: version}}
 }
 
+// NewWithNormaliserImpact scores with the shared normaliser and records its impact.
+func NewWithNormaliserImpact() *Scorer {
+	s := New(normalise.Normalise, normalise.Version)
+	s.S.NormaliserImpact = &NormaliserImpact{}
+	return s
+}
+
 // Add scores one reference entry against the checker's answer (nil when the
 // checker declined). Unanchored entries are never sent to a checker and count
 // as declined whatever answer is passed.
@@ -139,6 +156,16 @@ func (s *Scorer) AddInSuite(ref *reference.Record, answer *string, suite string)
 			outcome = Exact
 		case s.norm(*answer) == s.norm(ref.Type):
 			outcome = Normalised
+			if impact := s.S.NormaliserImpact; impact != nil {
+				switch normalise.MatchRule(ref.Type, *answer) {
+				case normalise.Whitespace:
+					impact.Whitespace++
+				case normalise.MemberOrder:
+					impact.MemberOrder++
+				case normalise.Separators:
+					impact.Separators++
+				}
+			}
 		default:
 			outcome = Wrong
 		}

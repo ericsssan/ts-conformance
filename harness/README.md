@@ -42,6 +42,14 @@ Corpus commands first load and validate `corpus.lock` and `harness.toml` (`--loc
 
 `summary.by_suite` counts entries by the pinned reference baseline's suite, including entries the checker did not answer. `publish-check` requires one bucket per suite in `corpus.lock` when the breakdown is present. For both `summary.by_suite` and `summary.by_language`, each bucket must have valid counts and the buckets must sum to `summary.all`. Older summaries may omit either breakdown. The 1 MiB limit applies to all summaries.
 
+Use `harness run --normaliser-impact` to record `summary.normaliser_impact`.
+It counts normalised-only matches by the first matching stage, in this
+order: `whitespace`, `member_order`, `separators`. A match that needs several
+rules counts once, at the stage where the two strings first agree. See
+[DESIGN.md 4.2](../docs/DESIGN.md#42-the-normaliser) for what each stage does.
+`publish-check` accepts summaries without this field. When present, all three
+counts must be non-negative integers and sum to `all.normalised - all.exact`.
+
 `run --adapter tsgo` is the [tsgo self-check](../adapters/tsgo/README.md): it also fails on any answer that differs from the reference, or on more unanswered queries than `corpus.lock` allows.
 
 ### Compare local runs
