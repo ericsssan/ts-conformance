@@ -236,7 +236,7 @@ Also reported, but not headline metrics:
 
 ### 4.2 The normaliser
 
-One normaliser, versioned (`normaliser_version` in every result), applied identically to tsgo's string and the checker's string. Runs with `--normaliser-impact` record the number of entries each rule turns from mismatch into match for the checker. The planned checker page will display these counts.
+One normaliser, versioned (`normaliser_version` in every result), applied identically to tsgo's string and the checker's string. Runs with `--normaliser-impact` record the number of entries each rule turns from mismatch into match for the checker. The checker page displays these counts.
 
 The normaliser works on tokens, not characters. It first tokenises the type string: string literals (`'...'`, `"..."`, with escapes), template literal types (`` `...${...}...` ``, with nested types inside `${}` tokenised recursively), numeric literals, identifiers and keywords, and punctuation. Text inside string literals and the literal parts of template literals is never changed by any rule.
 
@@ -433,7 +433,7 @@ The same limits apply locally where the machine supports them (3.2), with at mos
 
 ## 6. Results site
 
-A static site on GitHub Pages, built from the `data` branch by `harness site` (`harness/internal/site`). So far it builds the overview, checker and methodology pages from run summaries, with source language and reference suite breakdowns on checker pages. History, the other breakdowns, test pages, release dates and publishing are outside the current site scope. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
+A static site on GitHub Pages, built from the `data` branch by `harness site` (`harness/internal/site`). So far it builds the overview, checker and methodology pages from run summaries, with normaliser impact and source language and reference suite breakdowns on checker pages. History, the other breakdowns, test pages, release dates and publishing are outside the current site scope. No client framework, no tracking, no external requests. Works with JavaScript disabled; tables are plain HTML.
 
 Everything that comes from a checker or an adapter is escaped before it reaches HTML: type strings, `reason` text, test status text, and adapter README content. Type strings routinely contain `<`, `>`, `&` and quotes, and an unescaped one would be stored XSS on the Pages domain. Adapter READMEs are rendered as Markdown with raw HTML disabled. Links taken from results (run URLs, repository and commit links, links inside adapter READMEs) are emitted only if they parse as `https:` URLs; anything else is shown as text.
 

@@ -161,6 +161,31 @@ func TestMethodologyBaselines(t *testing.T) {
 	}
 }
 
+func TestNormaliserImpact(t *testing.T) {
+	in := madeUp(t)
+	in.Checkers[0].Summary.NormaliserImpact = &score.NormaliserImpact{Whitespace: 5, MemberOrder: 0, Separators: 7}
+	pages := build(t, in)
+	const missing = "The normaliser impact was not recorded for this run."
+	p := pages["checkers/zed.html"]
+	for _, want := range []string{
+		"The stages are cumulative",
+		`<th scope="row">Whitespace</th><td>5</td>`,
+		`<th scope="row">Member ordering</th><td>0</td>`,
+		`<th scope="row">Separators</th><td>7</td>`,
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("no %q", want)
+		}
+	}
+	if strings.Contains(p, missing) {
+		t.Errorf("has %q", missing)
+	}
+	old := pages["checkers/alpha.html"]
+	if !strings.Contains(old, missing) || strings.Contains(old, "Member ordering") {
+		t.Error("a summary without the field is not shown as not recorded")
+	}
+}
+
 // A checker without a result keeps its row, in order, and has no page.
 func TestNoResult(t *testing.T) {
 	in := madeUp(t)
