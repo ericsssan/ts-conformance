@@ -18,7 +18,18 @@
 {{end}}</tbody>
 </table>
 </div>
-<h2>By source language</h2>
+<h2>Normaliser impact</h2>
+{{with .Summary.NormaliserImpact}}<p>Matches that are not exact, over all entries, counted by the first normaliser stage at which the two strings agree. The stages are cumulative: each also applies the ones before it, and an entry counts once.</p>
+<table>
+<thead><tr><th>Stage</th><th>Entries</th></tr></thead>
+<tbody>
+<tr><th scope="row">Whitespace</th><td>{{.Whitespace}}</td></tr>
+<tr><th scope="row">Member ordering</th><td>{{.MemberOrder}}</td></tr>
+<tr><th scope="row">Separators</th><td>{{.Separators}}</td></tr>
+</tbody>
+</table>
+{{else}}<p>The normaliser impact was not recorded for this run.</p>
+{{end}}<h2>By source language</h2>
 {{with .Languages}}<div class="scroll">
 <table>
 {{template "metrics-head" "Language"}}
