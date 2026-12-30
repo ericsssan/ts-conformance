@@ -122,6 +122,22 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
+// The command records what the checker page shows, on every page that has it.
+func TestReproduceNormaliserImpact(t *testing.T) {
+	in := madeUp(t)
+	const want = " \\\n  --normaliser-impact --out \"$work/out\""
+	for i := range in.Checkers {
+		if got := reproduce(commit, &in.Checkers[i]); !strings.HasSuffix(got, want) {
+			t.Errorf("no %q at the end of %s", want, got)
+		}
+	}
+	for name, p := range build(t, in) {
+		if runs := strings.Count(p, "harness/harness run --adapter "); strings.Count(p, "--normaliser-impact") != runs {
+			t.Errorf("%s: %d runs, not all with --normaliser-impact", name, runs)
+		}
+	}
+}
+
 func TestRefused(t *testing.T) {
 	for name, edit := range map[string]func(*Input){
 		"commit":      func(in *Input) { in.Commit = "main" },

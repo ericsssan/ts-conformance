@@ -32,6 +32,30 @@ func TestCommitted(t *testing.T) {
 	}
 }
 
+// Every checker job records the normaliser impact its page shows.
+func TestNormaliserImpact(t *testing.T) {
+	got, err := Render("../../../adapters")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs int
+	for _, step := range strings.Split(got, "\n      - ") {
+		if !strings.Contains(step, `/harness" run `) {
+			continue
+		}
+		runs++
+		// The flag is on the arguments every run gets, not on a conditional one.
+		_, args, _ := strings.Cut(step, "          set -- --adapter ")
+		args, _, _ = strings.Cut(args, "\n          #")
+		if !strings.Contains(args+"\n", " --normaliser-impact\n") {
+			t.Errorf("a run without --normaliser-impact: %s", step)
+		}
+	}
+	if runs == 0 {
+		t.Fatal("no job runs the harness")
+	}
+}
+
 // TestNoResults: every checker job runs with --no-test-log and drops the
 // printed numbers, and nothing leaves a runner unless PUBLISH_SITE is "true".
 func TestNoResults(t *testing.T) {
@@ -43,7 +67,7 @@ func TestNoResults(t *testing.T) {
 	if runs == 0 {
 		t.Fatal("no job runs the harness")
 	}
-	for _, want := range []string{"--no-test-log\n", `harness" run "$@" >/dev/null`} {
+	for _, want := range []string{"--no-test-log ", `harness" run "$@" >/dev/null`} {
 		if n := strings.Count(got, want); n != runs {
 			t.Errorf("%q in %d of %d jobs", want, n, runs)
 		}
