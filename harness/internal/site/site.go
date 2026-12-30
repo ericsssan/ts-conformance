@@ -133,7 +133,8 @@ work=$(mktemp -d)
 adapters/%s/build.sh %s "$work"
 %s pull %s
 harness/harness run --adapter %s --build "$work/adapter" \
-  --sandbox container --runtime %s --checker-version %s --out "$work/out"`,
+  --sandbox container --runtime %s --checker-version %s \
+  --normaliser-impact --out "$work/out"`,
 		Project, commit, c.Name, c.Sandbox, c.Sandbox, shellQuote(c.Image), c.Name, c.Sandbox, shellQuote(c.Version))
 }
 

@@ -93,7 +93,7 @@ const job = `  NAME:
         run: |
           set -- --adapter NAME --build "$RUNNER_TEMP/build/adapter" \
             --sandbox container --runtime docker --sample "$SAMPLE" --out "$RUNNER_TEMP/out" \
-            --no-test-log
+            --no-test-log --normaliser-impact
           # When build.sh reports the version it built, pass it to the harness.
           if [ -f "$RUNNER_TEMP/build/checker-version" ]; then
             set -- "$@" --checker-version "$(cat "$RUNNER_TEMP/build/checker-version")"

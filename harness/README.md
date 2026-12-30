@@ -43,7 +43,8 @@ When scoring, the normaliser treats semicolons and commas as equal separators be
 
 `summary.by_suite` counts entries by the pinned reference baseline's suite, including entries the checker did not answer. `publish-check` requires one bucket per suite in `corpus.lock` when the breakdown is present. For both `summary.by_suite` and `summary.by_language`, each bucket must have valid counts and the buckets must sum to `summary.all`. Older summaries may omit either breakdown. The 1 MiB limit applies to all summaries.
 
-Use `harness run --normaliser-impact` to record `summary.normaliser_impact`.
+Use `harness run --normaliser-impact` to record `summary.normaliser_impact`,
+as the [weekly workflow](#weekly-workflow) does.
 It counts normalised-only matches by the first matching stage, in this
 order: `whitespace`, `member_order`, `separators`. A match that needs several
 rules counts once, at the stage where the two strings first agree. See
@@ -65,7 +66,7 @@ Add `--entries` to both `run` commands. This writes `entries.jsonl`, with one `[
 
 ## Weekly workflow
 
-`.github/workflows/weekly.yml` is generated from `adapters/` by `internal/workflow`, one job per adapter; `go test ./harness/internal/workflow -update` rewrites it, and the unit tests fail if the committed file differs. Each job runs `adapters/<name>/build.sh docker <work>`, which pins the checker and checks the hash of what it downloads, then `harness run` in the container sandbox. It runs on Mondays at 04:00 UTC, on manual dispatch and, with `--sample 20`, on pull requests that touch the harness or an adapter. Jobs have a read-only token, no secrets and no cache. A full run is checked with `publish-check`. No results are kept or published until the [launch rule](../docs/DESIGN.md#9-milestones) is met: the summary stays on the runner, nothing is uploaded and the printed numbers are dropped.
+`.github/workflows/weekly.yml` is generated from `adapters/` by `internal/workflow`, one job per adapter; `go test ./harness/internal/workflow -update` rewrites it, and the unit tests fail if the committed file differs. Each job runs `adapters/<name>/build.sh docker <work>`, which pins the checker and checks the hash of what it downloads, then `harness run --normaliser-impact` in the container sandbox. It runs on Mondays at 04:00 UTC, on manual dispatch and, with `--sample 20`, on pull requests that touch the harness or an adapter. Jobs have a read-only token, no secrets and no cache. A full run is checked with `publish-check`. No results are kept or published until the [launch rule](../docs/DESIGN.md#9-milestones) is met: the summary stays on the runner, nothing is uploaded and the printed numbers are dropped.
 
 Setting the repository variable `PUBLISH_SITE` to `true` changes what a full run keeps. Each checker job then uploads its `summary.json` (kept 7 days) and reports its sha256, and a `site` job builds the results pages from them with `site --results` and uploads them as the artifact `site`. Artifacts of this repository can be downloaded by others, so the variable stays unset until the launch. The `site` job fails if a checker has no result, and still uploads the pages; without the tsgo row it writes none. The jobs run with `--no-test-log`, so the `run` step logs no test name and no checker output. A failed run logs its errors and exit status and, where it got as far as scoring, how many tests ended with each status. Workflow commands are turned off while an adapter builds. The build steps print their own output; ezno's runs the adapter's unit tests, so its log has their `cargo test` names.
 

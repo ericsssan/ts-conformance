@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The `weekly` workflow and the reproduce commands on the results pages pass `--normaliser-impact`, so checker pages built from weekly runs show the counts (#4).
 - Show normaliser impact on each checker page: the number of normalised-only matches first agreeing at each cumulative stage. Pages built from summaries without the counts say they were not recorded (#4).
 - Add `harness run --normaliser-impact` to record which normaliser stages first make checker answers match. `publish-check` verifies that the optional counts sum to the number of normalised-only matches (#4).
 - Add `harness run --entries` and `harness run-diff OLD_DIR NEW_DIR` for local comparisons of two versions of the same checker. The comparison validates the corpus and scored entry set before reporting outcome transitions and changed IDs (#4).
