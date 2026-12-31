@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `harness fetch` downloads only the pinned commits. It used to download the history of both pins, about 1.9 GB instead of 52 MB. Each git command that uses the network is limited to 4 minutes and tried up to 3 times; then the fetch fails with an error naming the command. An interrupted fetch resumes in the same directory.
+- The reproduce command in DESIGN.md 5.4 and the `harness run` examples in the ez-checker, ezno and tsrs adapter READMEs pass `--normaliser-impact` (#4).
 - The `weekly` workflow and the reproduce commands on the results pages pass `--normaliser-impact`, so checker pages built from weekly runs show the counts (#4).
 - Show normaliser impact on each checker page: the number of normalised-only matches first agreeing at each cumulative stage. Pages built from summaries without the counts say they were not recorded (#4).
 - Add `harness run --normaliser-impact` to record which normaliser stages first make checker answers match. `publish-check` verifies that the optional counts sum to the number of normalised-only matches (#4).

@@ -21,7 +21,7 @@ ez-checker types --json --root <dir> [--no-strict] [--target <es>] -- <files>
 ```
 go build -o <build>/bin/ez-checker-adapter ./adapters/ez-checker      # GOOS=linux CGO_ENABLED=0 for the container
 zig build cli -Doptimize=ReleaseFast --prefix <build>                 # in ez-checker; -Dtarget=<arch>-linux-musl for the container
-harness run --adapter ez-checker --build <build> --out <dir>
+harness run --adapter ez-checker --build <build> --normaliser-impact --out <dir>
 ```
 
 A published release archive (`ez-checker-<tag>-linux-<arch>.tar.gz`, checked against the release's `SHA256SUMS`) also provides `<build>/bin/ez-checker`.

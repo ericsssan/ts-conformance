@@ -14,10 +14,12 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ericsssan/ts-conformance/harness/internal/lock"
 )
@@ -244,30 +246,38 @@ func ensure(dir, commit string, patterns []string, log func(string)) error {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		for _, args := range [][]string{
-			{"init", "-q"},
-			{"remote", "add", "origin", remote},
-			{"config", "extensions.partialClone", "origin"},
-			{"config", "remote.origin.promisor", "true"},
-			{"config", "remote.origin.partialclonefilter", "blob:none"},
-		} {
-			if _, err := git(dir, args...); err != nil {
-				return err
-			}
-		}
 	}
-	if _, err := git(dir, "cat-file", "-e", commit+"^{commit}"); err != nil {
-		log("fetch " + commit + " (depth 1, blob:none)")
-		if _, err := git(dir, "fetch", "-q", "--depth", "1", "--filter=blob:none", "--no-tags", "origin", commit); err != nil {
+	// Each of these may be repeated, so an interrupted setup is completed.
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"config", "remote.origin.url", remote},
+		{"config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+		{"config", "extensions.partialClone", "origin"},
+		{"config", "remote.origin.promisor", "true"},
+		{"config", "remote.origin.partialclonefilter", "blob:none"},
+	} {
+		if _, err := git(dir, args...); err != nil {
 			return err
 		}
 	}
+	have, err := fetchedShallow(dir, commit)
+	if err != nil {
+		return err
+	}
+	if !have {
+		log("fetch " + commit + " (depth 1, blob:none)")
+		if err := gitNetwork(dir, log, "fetch", "-q", "--depth", "1", "--filter=blob:none", "--no-tags", "origin", commit); err != nil {
+			return err
+		}
+	}
+	// In a partly filled checkout this updates the worktree, which can
+	// download blobs, as the checkout does.
 	args := append([]string{"sparse-checkout", "set", "--no-cone"}, patterns...)
-	if _, err := git(dir, args...); err != nil {
+	if err := gitNetwork(dir, log, args...); err != nil {
 		return err
 	}
 	log("checkout " + commit)
-	if _, err := git(dir, "-c", "checkout.workers=4", "checkout", "-q", "--detach", commit); err != nil {
+	if err := gitNetwork(dir, log, "-c", "checkout.workers=4", "checkout", "-q", "--detach", commit); err != nil {
 		return err
 	}
 	head, err := git(dir, "rev-parse", "HEAD")
@@ -278,6 +288,19 @@ func ensure(dir, commit string, patterns []string, log func(string)) error {
 		return fmt.Errorf("%s: HEAD is %s, want %s", dir, strings.TrimSpace(head), commit)
 	}
 	return os.WriteFile(filepath.Join(dir, ".git", stampName), []byte(stampText(commit, patterns)), 0o600)
+}
+
+// fetchedShallow reports whether a depth 1 fetch of commit has completed in
+// dir: git then lists the commit in .git/shallow. The file is read directly
+// because in a partial clone a git command that looks up a missing commit
+// may download it, with its history. GIT_NO_LAZY_FETCH prevents that only in
+// git versions that know it.
+func fetchedShallow(dir, commit string) (bool, error) {
+	b, err := os.ReadFile(filepath.Join(dir, ".git", "shallow"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return slices.Contains(strings.Fields(string(b)), commit), err
 }
 
 // gitHardening keeps repository, global and system configuration from
@@ -386,15 +409,102 @@ func git(dir string, args ...string) (string, error) {
 }
 
 func gitIn(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append(append([]string{}, gitHardening...), args...)...)
-	cmd.Dir = dir
-	cmd.Env = gitEnv()
+	cmd := gitCmd(dir, args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s (in %s): %v: %s", strings.Join(args, " "), dir, err, strings.TrimSpace(errb.String()))
+		return "", gitError(dir, args, err, errb.String())
 	}
 	return out.String(), nil
+}
+
+func gitCmd(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", append(append([]string{}, gitHardening...), args...)...)
+	cmd.Dir = dir
+	cmd.Env = gitEnv()
+	return cmd
+}
+
+func gitError(dir string, args []string, err error, stderr string) error {
+	err = fmt.Errorf("git %s (in %s): %w", strings.Join(args, " "), dir, err)
+	if stderr = strings.TrimSpace(stderr); stderr != "" {
+		err = fmt.Errorf("%w: %s", err, stderr)
+	}
+	return err
+}
+
+// limits bound a git command that uses the network.
+type limits struct {
+	attempts int
+	timeout  time.Duration // of one attempt
+	grace    time.Duration // from SIGTERM, on which git removes its lock files, to SIGKILL
+	pause    time.Duration // between attempts
+}
+
+// network is a variable so that tests can shorten it.
+var network = limits{attempts: 3, timeout: 4 * time.Minute, grace: 5 * time.Second, pause: 5 * time.Second}
+
+var errInterrupted = errors.New("interrupted")
+
+// gitNetwork runs a git command that may download, and repeats it when it
+// fails or exceeds the time limit. The command must be safe to repeat in dir.
+func gitNetwork(dir string, log func(string), args ...string) error {
+	for n := 1; ; n++ {
+		err := gitTimed(dir, network, args...)
+		if err == nil || errors.Is(err, errInterrupted) {
+			return err
+		}
+		if n == network.attempts {
+			return fmt.Errorf("gave up after %d attempts: %w (run `harness fetch` again to resume, or delete %s to start over)", n, err, dir)
+		}
+		log(fmt.Sprintf("attempt %d of %d failed, next in %v: %v", n, network.attempts, network.pause, err))
+		time.Sleep(network.pause)
+	}
+}
+
+// gitTimed runs git in its own process group, so that the time limit also
+// ends the transport helpers git starts. A signal to the harness does not
+// reach that group, so it is passed on before the harness acts on it.
+func gitTimed(dir string, lim limits, args ...string) error {
+	cmd := gitCmd(dir, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sig)
+	if err := cmd.Start(); err != nil {
+		return gitError(dir, args, err, "")
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	stop := func() {
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(lim.grace):
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-done
+		}
+	}
+	timer := time.NewTimer(lim.timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			return gitError(dir, args, err, errb.String())
+		}
+		return nil
+	case <-timer.C:
+		stop()
+		return gitError(dir, args, fmt.Errorf("timed out after %v", lim.timeout), errb.String())
+	case s := <-sig:
+		stop()
+		signal.Stop(sig)
+		syscall.Kill(os.Getpid(), s.(syscall.Signal))
+		time.Sleep(time.Second) // the signal ends the process, unless it is ignored
+		return gitError(dir, args, errInterrupted, "")
+	}
 }
 
 // libDir is where the pin keeps the lib .d.ts files tsgo bundles (both
