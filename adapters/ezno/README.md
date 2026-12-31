@@ -30,7 +30,7 @@ The checker's goals are described in [CHECKERS.md](../../docs/CHECKERS.md#ezno-k
 
 ```
 adapters/ezno/build.sh docker <work>      # or podman
-harness run --adapter ezno --build <work>/adapter --out <dir>
+harness run --adapter ezno --build <work>/adapter --normaliser-impact --out <dir>
 ```
 
 `build.sh` fetches the crates in one container and compiles, tests and links in another with no network (DESIGN.md 3.2, Build). Nothing it downloads runs on the host. CI runs `build.sh` (`.github/workflows/ci.yml`, job `ezno`); it does not run the adapter over the corpus.

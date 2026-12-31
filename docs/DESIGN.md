@@ -424,7 +424,7 @@ Summaries are committed to a `data` branch, which is the history. Nothing in the
 Every result page shows the command that reproduces it:
 
 ```
-harness run --adapter <name> --build <dir> [--checker-version <tag or commit>] [--filter <test pattern>] --out <dir>
+harness run --adapter <name> --build <dir> [--checker-version <tag or commit>] [--filter <test pattern>] --normaliser-impact --out <dir>
 ```
 
 The pin comes from the checkout, so the page gives the commit to check out and the adapter's build command too.
